@@ -54,7 +54,7 @@ class TestFilterNetOffline(unittest.TestCase):
         self.assertEqual(APP_NAME, "FilterNet")
         self.assertEqual(BRAND, "V7lthronyx")
         self.assertEqual(AUTHOR, "Aiden Azad")
-        self.assertEqual(__version__, "2.5.1")
+        self.assertEqual(__version__, "2.6.0")
         self.assertIn("v7lthronyx1/filternet", REPO_URL)
 
     def test_no_comments_in_code_or_configs(self):
@@ -467,6 +467,51 @@ class TestFilterNetOffline(unittest.TestCase):
         self.assertIn("Anti-Fragmentation RST trap", tips)
         self.assertIn("tlshello,1-5,5-15", tips)
         self.assertIn("Case-sensitive SNI filter", tips)
+
+    def test_v26_sni_end_shift_hdr_mid_sni_and_diff(self):
+        from filternet.dpi import build_client_hello
+        hs_end = build_client_hello("x.com", pad_before_sni=512, sni_at_end=True)
+        idx_sni = hs_end.find(b"x.com")
+        idx_ks = hs_end.find(b"\x00\x33")
+        self.assertGreater(idx_sni, 500)
+        self.assertGreater(idx_sni, idx_ks)
+        with tempfile.TemporaryDirectory() as td:
+            p1 = pathlib.Path(td) / "old.json"
+            p2 = pathlib.Path(td) / "new.json"
+            p1.write_text(json.dumps({
+                "report_id": "FN-OLD",
+                "summary": {
+                    "root_cause_verdict": "CLEAN_UNFILTERED_CONNECTION",
+                    "health_score": 100,
+                    "dpi_profile": "CLEAN_PATH",
+                    "dpi_fingerprint": [],
+                    "working_evasions": ["rec_split_2"],
+                    "fastly_stalled_count": 0,
+                    "cloud_blocked_count": 0,
+                },
+                "speedtest": {"domestic": {"download_mbps": 50.0}, "international": {"download_mbps": 45.0}},
+            }), encoding="utf-8")
+            p2.write_text(json.dumps({
+                "report_id": "FN-NEW",
+                "summary": {
+                    "root_cause_verdict": "ISP_CORE_FILTERING_CONFIRMED",
+                    "health_score": 25,
+                    "dpi_profile": "ANTI_FRAG_RST_GUARD",
+                    "dpi_fingerprint": ["ANTI_FRAG_RST_TRAP_ON_CDN"],
+                    "working_evasions": ["hdr_mid_sni"],
+                    "fastly_stalled_count": 4,
+                    "cloud_blocked_count": 2,
+                },
+                "speedtest": {"domestic": {"download_mbps": 48.0}, "international": {"download_mbps": 12.0}},
+            }), encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(["diff", str(p1), str(p2)])
+            out = buf.getvalue()
+            self.assertEqual(rc, 0)
+            self.assertIn("100 -> 25 (-75)", out)
+            self.assertIn("ANTI_FRAG_RST_TRAP_ON_CDN", out)
+            self.assertIn("hdr_mid_sni", out)
 
 
 if __name__ == "__main__":

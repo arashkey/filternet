@@ -101,7 +101,7 @@ func TestMetadataAndBranding(t *testing.T) {
 	if Author != "Aiden Azad" {
 		t.Fatalf("unexpected Author: %s", Author)
 	}
-	if Version != "2.5.1" {
+	if Version != "2.6.0" {
 		t.Fatalf("unexpected Version: %s", Version)
 	}
 	if RepoURL != "https://github.com/v7lthronyx1/filternet" {
@@ -1056,5 +1056,311 @@ func TestOpenNetworkHTTP403AndAntiFragConsistency(t *testing.T) {
 	doEOFSum := BuildDiagnosisSummary(transientDoEOF)
 	if doEOFSum.CaseSensitiveSNIFilter || doEOFSum.SNIResetConfirmed || doEOFSum.RootCauseVerdict != "CLEAN_UNFILTERED_CONNECTION" || doEOFSum.HealthScore != 100 || len(doEOFSum.DPIFingerprint) != 0 {
 		t.Fatalf("transient do_spaces EOF_CLOSE caused false CaseSensitiveSNIFilter or unhealthy verdict: %+v", doEOFSum)
+	}
+}
+
+func TestV26AdvancedDPIProfileDiffBidiAndHTML(t *testing.T) {
+	hsEnd := BuildClientHelloShifted("x.com", false, 512, 0, false, nil, nil, false, true)
+	idxSNI := bytes.Index(hsEnd, []byte("x.com"))
+	idxKS := bytes.Index(hsEnd, []byte{0x00, 0x33})
+	if idxSNI <= 500 || idxKS < 0 || idxSNI < idxKS {
+		t.Fatalf("expected sni_end_shift to place SNI past 500B and after key_share: sni=%d ks=%d", idxSNI, idxKS)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		for i := 0; i < 3; i++ {
+			c, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			var acc []byte
+			buf := make([]byte, 4096)
+			for {
+				wait := 2 * time.Second
+				if len(acc) >= 40 && bytes.Contains(acc, []byte("x.com")) {
+					wait = 80 * time.Millisecond
+				}
+				_ = c.SetReadDeadline(time.Now().Add(wait))
+				n, rErr := c.Read(buf)
+				if n > 0 {
+					acc = append(acc, buf[:n]...)
+				}
+				if rErr != nil {
+					break
+				}
+			}
+			if len(acc) > 0 {
+				_, _ = c.Write([]byte{0x16, 0x03, 0x03, 0x00, 0x05, 0x02, 0x00, 0x00, 0x01, 0x00})
+			}
+			_ = c.Close()
+		}
+	}()
+	pn, err := NewProbeNet("", "127.0.0.1", nil, nil)
+	if err != nil {
+		t.Fatalf("NewProbeNet: %v", err)
+	}
+	for _, mode := range []string{"hdr_mid_sni", "sni_end_shift", "tls12"} {
+		res := RawTLSProbe(context.Background(), pn, "127.0.0.1", "x.com", mode, port, 3*time.Second)
+		if !res.OK || res.Outcome != "TLS_SERVER_HELLO" {
+			t.Fatalf("RawTLSProbe mode %q failed: %+v", mode, res)
+		}
+	}
+	<-doneCh
+
+	cleanRep := &Report{
+		App:      AppName,
+		Brand:    Brand,
+		Author:   Author,
+		Version:  Version,
+		RepoURL:  RepoURL,
+		ReportID: "FN-CLEAN",
+		Lang:     "en",
+		Protocols: ProtocolSuite{
+			PortQuiz443:   PortCheckResult{OK: true},
+			PortQuiz2083:  PortCheckResult{OK: true},
+			PortQuiz8443:  PortCheckResult{OK: true},
+			PortQuiz51820: PortCheckResult{OK: true},
+			DoTAdGuard:    DoTCheckResult{TCP: true, TLSOK: true},
+			DoQAdGuard853: QUICCheckResult{OK: true, Bytes: 128},
+			QUICCF443:     QUICCheckResult{OK: true, Bytes: 1200},
+			DoHIP1111:     DoHCheckResult{OK: true, HTTPCode: 200},
+			DoHDomainCF:   DoHCheckResult{OK: true, HTTPCode: 200},
+			NTPGoogle:     NTPCheckResult{OK: true, RTTMs: 25},
+			IPv6Check:     IPv6CheckResult{Supported: false, Reachable: false, Target: "2606:4700:4700::1111"},
+			WSUpgradeCF:   WSUpgradeResult{OK: false, HTTPCode: 0},
+			RealitySNIs: []RealitySNIResult{
+				{SNI: "cdn.jsdelivr.net", IP: "104.16.86.20", OK: true, TLS13: true, H2: true, RTTMs: 42},
+				{SNI: "cloudflare.com", IP: "104.16.132.229", OK: false},
+			},
+		},
+		DPI: map[string]TLSResult{
+			"x_normal":       {OK: true, Outcome: "TLS_SERVER_HELLO", TCPMs: 30, TLSMs: 80},
+			"cloudflare_tls": {OK: true, Outcome: "TLS_SERVER_HELLO", TCPMs: 30, TLSMs: 80},
+		},
+		Speedtest: SpeedtestReport{
+			Domestic:      SpeedtestSide{OK: true, DownloadMbps: 50},
+			International: SpeedtestSide{OK: true, DownloadMbps: 48},
+		},
+	}
+	cleanRep.Summary = BuildDiagnosisSummary(cleanRep)
+	if cleanRep.Summary.RootCauseVerdict != "CLEAN_UNFILTERED_CONNECTION" || cleanRep.Summary.HealthScore != 100 {
+		t.Fatalf("optional IPv6/WS/SNI failures should not penalize open network: %+v", cleanRep.Summary)
+	}
+	if cleanRep.Summary.DPIProfile != "CLEAN_PATH" || cleanRep.Summary.RecommendedRealitySNI != "cdn.jsdelivr.net" {
+		t.Fatalf("unexpected clean DPI profile or Reality SNI: %+v", cleanRep.Summary)
+	}
+	if cleanRep.Summary.LayerScores.DNS != 100 || cleanRep.Summary.LayerScores.DPI != 100 {
+		t.Fatalf("expected 100 layer scores on clean path: %+v", cleanRep.Summary.LayerScores)
+	}
+
+	advRep := &Report{
+		App:      AppName,
+		Brand:    Brand,
+		Author:   Author,
+		Version:  Version,
+		RepoURL:  RepoURL,
+		ReportID: "FN-ADV",
+		Lang:     "fa",
+		DNS: map[string]DNSResult{
+			"udp53_8844_x": {OK: true, IPs: []string{"10.10.34.35"}, Verdict: "SINKHOLE (10.10.34.35)"},
+			"tcp53_1111_x": {OK: true, IPs: []string{"172.66.0.227"}, Verdict: "OK (172.66.0.227)"},
+		},
+		Protocols: ProtocolSuite{
+			PortQuiz443:   PortCheckResult{OK: true},
+			PortQuiz2083:  PortCheckResult{OK: true},
+			PortQuiz8443:  PortCheckResult{OK: true},
+			PortQuiz51820: PortCheckResult{OK: true},
+			NTPGoogle:     NTPCheckResult{OK: true, RTTMs: 32},
+			IPv6Check:     IPv6CheckResult{Supported: false, Target: "2606:4700:4700::1111"},
+			WSUpgradeCF:   WSUpgradeResult{OK: true, HTTPCode: 301, RTTMs: 110},
+			RealitySNIs: []RealitySNIResult{
+				{SNI: "cloudflare.com", IP: "104.16.132.229", OK: true, TLS13: true, H2: true, RTTMs: 40},
+			},
+		},
+		DPI: map[string]TLSResult{
+			"cloudflare_tls":       {OK: true, Outcome: "TLS_SERVER_HELLO", TCPMs: 60, TLSMs: 120},
+			"cf_clean_rec_split_2": {OK: false, Outcome: "TCP_RST_INJECTED", TCPMs: 60, TLSMs: 14},
+			"x_normal":             {OK: false, Outcome: "RAW_HTTP_HTTP/1.1 302 found", TCPMs: 60, TLSMs: 18},
+			"x_hdr_mid_sni":        {OK: true, Outcome: "TLS_SERVER_HELLO", TCPMs: 60, TLSMs: 140},
+			"x_sni_end_shift":      {OK: true, Outcome: "TLS_SERVER_HELLO", TCPMs: 60, TLSMs: 145},
+			"x_tls12_normal":       {OK: true, Outcome: "TLS_SERVER_HELLO", TCPMs: 60, TLSMs: 130},
+		},
+		Speedtest: SpeedtestReport{
+			Domestic:      SpeedtestSide{OK: true, DownloadMbps: 40, SamplesMbps: []float64{30, 40, 42}},
+			International: SpeedtestSide{OK: true, DownloadMbps: 10, SamplesMbps: []float64{8, 10, 11}},
+			DownloadRatio: 4.0,
+		},
+	}
+	advRep.Summary = BuildDiagnosisSummary(advRep)
+	if !advRep.Summary.MidPathRSTDetected || !advRep.Summary.UDPLargePacketDrop || !advRep.Summary.TLS12BypassDetected || !advRep.Summary.SNIEndShiftBypass {
+		t.Fatalf("expected all v2.6 advanced flags true: %+v", advRep.Summary)
+	}
+	if advRep.Summary.DPIProfile != "ANTI_FRAG_RST_GUARD" || advRep.Summary.RecommendedFragment != "tlshello,1-5,5-15" {
+		t.Fatalf("unexpected DPI profile or fragment: %+v", advRep.Summary)
+	}
+	if !strings.Contains(BuildHiddifySnippetJSON(advRep.Summary), "tls_fragment_size") {
+		t.Fatalf("Hiddify snippet missing tls_fragment_size")
+	}
+	if !strings.Contains(BuildXrayFragmentJSON(advRep.Summary), "fragment") {
+		t.Fatalf("Xray snippet missing fragment")
+	}
+	if !strings.Contains(BuildShareSummary(advRep, "fa"), "FilterNet") || !strings.Contains(BuildShareSummary(advRep, "en"), "ANTI_FRAG_RST_GUARD") {
+		t.Fatalf("unexpected share summary output")
+	}
+
+	diff := CompareReports(cleanRep, advRep)
+	if diff.ScoreDelta >= 0 || len(diff.AddedFingerprints) == 0 {
+		t.Fatalf("unexpected diff result: %+v", diff)
+	}
+	if !strings.Contains(FormatReportDiff(diff, "en"), "MID_PATH_RST_TIMING_PROOF") || !strings.Contains(FormatReportDiff(diff, "fa"), "مقایسه گزارش") {
+		t.Fatalf("unexpected formatted diff text")
+	}
+
+	bidiOut := string(formatBidiHTML("سرعت 44.87 Mbps با فرگمنت tlshello,1-5,5-15 روی TCP/443 <script>"))
+	if !strings.Contains(bidiOut, `<bdi dir="ltr" class="bidi-ltr">44.87 Mbps</bdi>`) ||
+		!strings.Contains(bidiOut, `<bdi dir="ltr" class="bidi-ltr">tlshello,1-5,5-15</bdi>`) ||
+		!strings.Contains(bidiOut, `&lt;`) {
+		t.Fatalf("unexpected formatBidiHTML output: %s", bidiOut)
+	}
+
+	for _, lang := range []string{"fa", "en"} {
+		advRep.Lang = lang
+		htmlBytes, hErr := RenderHTMLBytes(advRep)
+		if hErr != nil {
+			t.Fatalf("RenderHTMLBytes(%s): %v", lang, hErr)
+		}
+		hs := string(htmlBytes)
+		for _, must := range []string{`FNVazir`, `FNMono`, `data:font/woff2;base64,`, `data-theme="dark"`, `toggleTheme`, `score-ring`, `layer-grid`, `evasion-grid`, `sni-strip`, `applyTableFilters`, `Hiddify / Sing-box JSON`, `Xray / V2RayN JSON`, `@media (max-width: 640px)`, `word-break: break-all`, `[dir="rtl"] .metric-big`} {
+			if !strings.Contains(hs, must) {
+				t.Fatalf("rendered HTML (%s) missing %q", lang, must)
+			}
+		}
+	}
+
+	mciV7Rep := &Report{
+		App:      AppName,
+		Brand:    Brand,
+		Author:   Author,
+		Version:  Version,
+		RepoURL:  RepoURL,
+		ReportID: "FN-MCI-V7",
+		Lang:     "fa",
+		DNS: map[string]DNSResult{
+			"udp53_8844_x": {OK: true, IPs: []string{"10.10.34.36"}, Verdict: "SINKHOLE (10.10.34.36)"},
+		},
+		Protocols: ProtocolSuite{
+			PortQuiz443:   PortCheckResult{OK: true, RTTMs: 210},
+			PortQuiz2083:  PortCheckResult{OK: true, RTTMs: 220},
+			PortQuiz8443:  PortCheckResult{OK: true, RTTMs: 225},
+			PortQuiz51820: PortCheckResult{OK: false, Err: "TIMEOUT"},
+			DoHIP1111:     DoHCheckResult{OK: false, Err: "TIMEOUT"},
+			DoHIP8888:     DoHCheckResult{OK: true, HTTPCode: 200},
+			DoHIP9999:     DoHCheckResult{OK: true, HTTPCode: 200},
+			DoHIPAdGuard:  DoHCheckResult{OK: true, HTTPCode: 200},
+			NTPCloudflare: NTPCheckResult{OK: true, RTTMs: 215},
+			RealitySNIs: []RealitySNIResult{
+				{SNI: "cdn.jsdelivr.net", IP: "104.16.86.20", OK: true, TLS13: true, H2: true, RTTMs: 250},
+				{SNI: "dns.google", IP: "8.8.8.8", OK: false, Err: "TCP_RST_INJECTED"},
+			},
+		},
+		DPI: map[string]TLSResult{
+			"synthetic_vultr_404": {OK: false, Outcome: "TCP_RST_INJECTED", TCPMs: 280, TLSMs: 120},
+			"x_normal":            {OK: false, Outcome: "TCP_RST_INJECTED", TCPMs: 280, TLSMs: 120},
+			"x_split_2b":          {OK: false, Outcome: "TCP_RST_INJECTED", TCPMs: 280, TLSMs: 130},
+			"x_rec_split_2":       {OK: true, Outcome: "TLS_SERVER_HELLO", TCPMs: 280, TLSMs: 320},
+			"x_rec_split_5":       {OK: true, Outcome: "TLS_SERVER_HELLO", TCPMs: 280, TLSMs: 350},
+		},
+		Speedtest: SpeedtestReport{
+			LocalGateway:  LatencyTier{OK: true, Target: "192.168.x.x:80", MedianMs: 1.2, LossPct: 0.0, Sent: 5, Received: 5},
+			DomesticTier:  LatencyTier{OK: true, Target: "185.143.233.235:443", MedianMs: 180.0, LossPct: 36.7, Sent: 5, Received: 3},
+			ForeignTier:   LatencyTier{OK: true, Target: "1.1.1.1:443", MedianMs: 205.0, LossPct: 40.0, Sent: 5, Received: 3},
+			Domestic:      SpeedtestSide{OK: true, Provider: "MockDomestic", DownloadMbps: 5.5},
+			International: SpeedtestSide{OK: false, Provider: "Hetzner", DownloadMbps: 0.0, UploadSupported: true, UploadMbps: 0.068, BytesUp: 130906, Err: "TIMEOUT"},
+		},
+	}
+	mciV7Rep.Summary = BuildDiagnosisSummary(mciV7Rep)
+	if !mciV7Rep.Summary.AccessBackboneDegraded || !mciV7Rep.Summary.UploadStallDetected {
+		t.Fatalf("expected AccessBackboneDegraded and UploadStallDetected true: %+v", mciV7Rep.Summary)
+	}
+	if mciV7Rep.Summary.AltPortsBlocked {
+		t.Fatalf("single transient alt port timeout should not flag AltPortsBlocked: %+v", mciV7Rep.Summary)
+	}
+	if mciV7Rep.Summary.LayerScores.Speed > 25 {
+		t.Fatalf("expected degraded Speed layer score <= 25, got %d", mciV7Rep.Summary.LayerScores.Speed)
+	}
+	fpJoined := strings.Join(mciV7Rep.Summary.DPIFingerprint, ",")
+	for _, wantTag := range []string{"ISP_ACCESS_HOP_LOSS_DEGRADATION", "INTL_UPLOAD_STALL_CHOKE", "TCP_SPLIT_2B_BLOCKED_REC_REQUIRED"} {
+		if !strings.Contains(fpJoined, wantTag) {
+			t.Fatalf("expected DPIFingerprint to contain %s, got %s", wantTag, fpJoined)
+		}
+	}
+	hidSnip := BuildHiddifySnippetJSON(mciV7Rep.Summary)
+	if !strings.Contains(hidSnip, "doh_fallbacks") || !strings.Contains(hidSnip, "loss_resilient_mux") {
+		t.Fatalf("expected doh_fallbacks and loss_resilient_mux in Hiddify snippet: %s", hidSnip)
+	}
+	if strings.Count(strings.Join(mciV7Rep.Summary.AggressivePlaybookEN, "\n"), "High-Loss") != 1 {
+		t.Fatalf("expected High-Loss playbook note exactly once, got: %v", mciV7Rep.Summary.AggressivePlaybookEN)
+	}
+	if cleanRep.Summary.LayerScores.Speed != 100 || cleanRep.Summary.AccessBackboneDegraded || cleanRep.Summary.UploadStallDetected {
+		t.Fatalf("clean open path must keep Speed=100 and no degradation flags: %+v", cleanRep.Summary)
+	}
+
+	euOpenIranRegionRep := &Report{
+		App:      AppName,
+		Brand:    Brand,
+		Author:   Author,
+		Version:  Version,
+		RepoURL:  RepoURL,
+		ReportID: "FN-EU-OPEN-IR",
+		Region:   "ir",
+		Lang:     "en",
+		Protocols: ProtocolSuite{
+			PortQuiz443:   PortCheckResult{OK: true},
+			PortQuiz2083:  PortCheckResult{OK: true},
+			PortQuiz8443:  PortCheckResult{OK: true},
+			PortQuiz51820: PortCheckResult{OK: true},
+			DoT1111:         DoTCheckResult{TCP: true, TLSOK: true},
+			DoTAdGuard:      DoTCheckResult{TCP: true, TLSOK: true},
+			DoQAdGuard853:   QUICCheckResult{OK: true, Bytes: 128},
+			QUICCF443:     QUICCheckResult{OK: true},
+			DoHIP1111:     DoHCheckResult{OK: true, HTTPCode: 200},
+			DoHIP8888:     DoHCheckResult{OK: true, HTTPCode: 200},
+			DoHIP9999:     DoHCheckResult{OK: true, HTTPCode: 200},
+			DoHIPAdGuard:  DoHCheckResult{OK: true, HTTPCode: 200},
+			DoHDomainCF:   DoHCheckResult{OK: true, HTTPCode: 200},
+			DoHDomainGoogle: DoHCheckResult{OK: true, HTTPCode: 200},
+			NTPGoogle:     NTPCheckResult{OK: true, RTTMs: 12},
+			NTPCloudflare: NTPCheckResult{OK: true, RTTMs: 10},
+		},
+		DPI: map[string]TLSResult{
+			"cloudflare_tls":       {OK: true, Outcome: "TLS_SERVER_HELLO", TCPMs: 14, TLSMs: 28},
+			"cf_clean_rec_split_2": {OK: true, Outcome: "TLS_SERVER_HELLO", TCPMs: 14, TLSMs: 30},
+			"x_normal":             {OK: true, Outcome: "TLS_SERVER_HELLO", TCPMs: 14, TLSMs: 29},
+		},
+		Speedtest: SpeedtestReport{
+			LocalGateway:  LatencyTier{OK: true, Target: "not measured (gateway unknown)"},
+			DomesticTier:  LatencyTier{OK: true, Target: "185.143.234.235:443", MedianMs: 195.0, LossPct: 20.0, Sent: 5, Received: 4},
+			ForeignTier:   LatencyTier{OK: true, Target: "1.1.1.1:443", MedianMs: 14.0, LossPct: 0.0, Sent: 5, Received: 5},
+			Domestic:      SpeedtestSide{OK: true, DownloadMbps: 25},
+			International: SpeedtestSide{OK: true, DownloadMbps: 80},
+		},
+	}
+	euOpenIranRegionRep.Summary = BuildDiagnosisSummary(euOpenIranRegionRep)
+	if euOpenIranRegionRep.Summary.RootCauseVerdict != "CLEAN_UNFILTERED_CONNECTION" ||
+		euOpenIranRegionRep.Summary.HealthScore != 100 ||
+		euOpenIranRegionRep.Summary.LayerScores.Speed != 100 ||
+		euOpenIranRegionRep.Summary.AccessBackboneDegraded ||
+		euOpenIranRegionRep.Summary.UploadStallDetected ||
+		len(euOpenIranRegionRep.Summary.DPIFingerprint) != 0 {
+		t.Fatalf("open EU/US server with region=ir must remain clean 100/100: %+v", euOpenIranRegionRep.Summary)
 	}
 }

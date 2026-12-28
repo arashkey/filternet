@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -12,6 +13,31 @@ import (
 )
 
 func main() {
+	if len(os.Args) >= 4 && os.Args[1] == "diff" {
+		fs := flag.NewFlagSet("diff", flag.ExitOnError)
+		langDiff := fs.String("lang", "en", "Output language (en or fa)")
+		asJSON := fs.Bool("json", false, "Output diff as JSON")
+		_ = fs.Parse(os.Args[4:])
+		oldRep, err := filternet.LoadReportJSON(os.Args[2])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "FilterNet Diff Error (%s): %v\n", os.Args[2], err)
+			os.Exit(1)
+		}
+		newRep, err := filternet.LoadReportJSON(os.Args[3])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "FilterNet Diff Error (%s): %v\n", os.Args[3], err)
+			os.Exit(1)
+		}
+		d := filternet.CompareReports(oldRep, newRep)
+		if *asJSON {
+			data, _ := json.MarshalIndent(d, "", "  ")
+			fmt.Println(string(data))
+			return
+		}
+		fmt.Print(filternet.FormatReportDiff(d, *langDiff))
+		return
+	}
+
 	outHTML := flag.String("o", "filternet-report.html", "Output HTML forensic report path")
 	outJSON := flag.String("json", "", "Optional output JSON path")
 	lang := flag.String("lang", "fa", "Default report language (fa or en)")
@@ -72,6 +98,9 @@ func main() {
 	}
 	fmt.Printf(" (p50 %.1f ms | %s)\n", rep.Speedtest.ForeignTier.MedianMs, rep.Speedtest.International.Provider)
 	fmt.Printf("Evasion / Stack  : %s (%s)\n", strings.Join(rep.Summary.RecommendedProtocols, ", "), rep.Summary.RecommendedFragment)
+	fmt.Printf("DPI Profile      : %s | Reality SNI: %s\n", rep.Summary.DPIProfile, rep.Summary.RecommendedRealitySNI)
+	ls := rep.Summary.LayerScores
+	fmt.Printf("6-Layer Scores   : DNS=%d EncDNS=%d Transport=%d DPI=%d CDN=%d Speed=%d\n", ls.DNS, ls.EncryptedDNS, ls.Transport, ls.DPI, ls.CDNCloud, ls.Speed)
 	if len(rep.Summary.DPIFingerprint) > 0 {
 		fmt.Printf("DPI Fingerprint  : %s\n", strings.Join(rep.Summary.DPIFingerprint, ", "))
 	}

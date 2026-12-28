@@ -18,7 +18,7 @@ def mixed_case_sni(sni):
     return "".join(c.upper() if i % 2 == 0 else c.lower() for i, c in enumerate(sni))
 
 
-def build_client_hello(sni, tls12=False, pad_to=0, grease_ech=False, alpn_protos=(b"h2", b"http/1.1"), extra_exts=b"", empty_session=False, pad_before_sni=0):
+def build_client_hello(sni, tls12=False, pad_to=0, grease_ech=False, alpn_protos=(b"h2", b"http/1.1"), extra_exts=b"", empty_session=False, pad_before_sni=0, sni_at_end=False):
     rand_bytes = os.urandom(32)
     sess_id = b"" if empty_session else os.urandom(32)
     ciphers = b"\x13\x01\x13\x02\x13\x03\xc0\x2f\xc0\x2b\xc0\x30\xc0\x2c\xcc\xa9\xcc\xa8"
@@ -32,7 +32,7 @@ def build_client_hello(sni, tls12=False, pad_to=0, grease_ech=False, alpn_protos
     sig_ext = struct.pack("!HH", 0x000D, len(sig_algs) + 2) + struct.pack("!H", len(sig_algs)) + sig_algs
     groups = b"\x00\x1D\x00\x17\x00\x18"
     groups_ext = struct.pack("!HH", 0x000A, len(groups) + 2) + struct.pack("!H", len(groups)) + groups
-    exts = pre_pad + sni_ext + alpn_ext + sig_ext + groups_ext
+    exts = pre_pad + (b"" if sni_at_end else sni_ext) + alpn_ext + sig_ext + groups_ext
     if not tls12:
         ver_list = b"\x03\x04\x03\x03"
         exts += struct.pack("!HH", 0x002B, len(ver_list) + 1) + bytes([len(ver_list)]) + ver_list
@@ -44,6 +44,8 @@ def build_client_hello(sni, tls12=False, pad_to=0, grease_ech=False, alpn_protos
     if grease_ech:
         ech_payload = os.urandom(168)
         exts += struct.pack("!HH", 0xFE0D, len(ech_payload)) + ech_payload
+    if sni_at_end:
+        exts += sni_ext
     if pad_to > 0:
         cur_len = 2 + 32 + 1 + len(sess_id) + 2 + len(ciphers) + 2 + 2 + len(exts) + 4
         if cur_len < pad_to:
@@ -94,6 +96,8 @@ def raw_tls_probe(ip, sni, source_ip=None, mode="normal", port=443, timeout=3.2,
             hs = build_client_hello(sni, pad_to=1800)
         elif mode == "pad_before_sni":
             hs = build_client_hello(sni, pad_before_sni=3500)
+        elif mode == "sni_end_shift":
+            hs = build_client_hello(sni, pad_before_sni=512, sni_at_end=True)
         elif mode == "ech_grease":
             hs = build_client_hello(sni, grease_ech=True)
         elif mode == "sni_upper_mixed":
@@ -109,8 +113,19 @@ def raw_tls_probe(ip, sni, source_ip=None, mode="normal", port=443, timeout=3.2,
             hs = build_client_hello(sni)
         t1 = time.monotonic()
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        if mode in ("normal", "tls12", "pad1800", "pad_before_sni", "ech_grease", "sni_upper_mixed", "sni_trailing_dot", "clean_sni_reality"):
+        if mode in ("normal", "tls12", "pad1800", "pad_before_sni", "sni_end_shift", "ech_grease", "sni_upper_mixed", "sni_trailing_dot", "clean_sni_reality"):
             s.sendall(b"\x16\x03\x01" + struct.pack("!H", len(hs)) + hs)
+        elif mode == "hdr_mid_sni":
+            rec = b"\x16\x03\x01" + struct.pack("!H", len(hs)) + hs
+            idx = rec.find(eff_sni.encode("ascii"))
+            cut = idx + max(1, len(eff_sni) // 2) if idx > 5 else len(rec) // 2
+            s.sendall(rec[:3])
+            time.sleep(0.010)
+            s.sendall(rec[3:5])
+            time.sleep(0.010)
+            s.sendall(rec[5:cut])
+            time.sleep(0.010)
+            s.sendall(rec[cut:])
         elif mode == "split_5b":
             rec = b"\x16\x03\x01" + struct.pack("!H", len(hs)) + hs
             s.sendall(rec[:5])
@@ -201,7 +216,7 @@ def http_host_probe(ip, host, source_ip=None, timeout=2.5, bind_iface=None):
         s.settimeout(timeout)
         bind_socket(s, source_ip=source_ip, bind_iface=bind_iface)
         s.connect((ip, 80))
-        req = f"GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: FilterNet/2.5.1\r\nConnection: close\r\n\r\n".encode("ascii")
+        req = f"GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: FilterNet/2.6.0\r\nConnection: close\r\n\r\n".encode("ascii")
         s.sendall(req)
         raw = s.recv(4096).decode("latin1", "replace")
         first = raw.split("\r\n", 1)[0]
@@ -672,8 +687,11 @@ def run_dpi_checks(source_ip=None, bind_iface=None):
         "x_normal": raw_tls_probe("104.16.132.229", "x.com", source_ip=source_ip, mode="normal", bind_iface=bind_iface),
         "x_ech_grease": raw_tls_probe("104.16.132.229", "x.com", source_ip=source_ip, mode="ech_grease", bind_iface=bind_iface),
         "x_split_2b": raw_tls_probe("104.16.132.229", "x.com", source_ip=source_ip, mode="split_2b", bind_iface=bind_iface),
+        "x_hdr_mid_sni": raw_tls_probe("104.16.132.229", "x.com", source_ip=source_ip, mode="hdr_mid_sni", bind_iface=bind_iface),
         "x_split_5b": raw_tls_probe("104.16.132.229", "x.com", source_ip=source_ip, mode="split_5b", bind_iface=bind_iface),
         "x_rec_hdr_split": raw_tls_probe("104.16.132.229", "x.com", source_ip=source_ip, mode="rec_hdr_split", bind_iface=bind_iface),
+        "x_sni_end_shift": raw_tls_probe("104.16.132.229", "x.com", source_ip=source_ip, mode="sni_end_shift", bind_iface=bind_iface),
+        "x_tls12_normal": raw_tls_probe("104.16.132.229", "x.com", source_ip=source_ip, mode="tls12", bind_iface=bind_iface),
         "x_rec_split_2": raw_tls_probe("104.16.132.229", "x.com", source_ip=source_ip, mode="rec_split_2", bind_iface=bind_iface),
         "x_rec_split_5": raw_tls_probe("104.16.132.229", "x.com", source_ip=source_ip, mode="rec_split_5", bind_iface=bind_iface),
         "x_rec_split_10": raw_tls_probe("104.16.132.229", "x.com", source_ip=source_ip, mode="rec_split_10", bind_iface=bind_iface),

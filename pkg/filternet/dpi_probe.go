@@ -36,10 +36,14 @@ func appendU16Ext(dst []byte, extType uint16, payload []byte) []byte {
 }
 
 func BuildClientHello(sni string, tls12 bool, padTo int, greaseECH bool, alpnProtos []string, extraExts []byte, emptySession bool) []byte {
-	return BuildClientHelloAdvanced(sni, tls12, 0, padTo, greaseECH, alpnProtos, extraExts, emptySession)
+	return BuildClientHelloShifted(sni, tls12, 0, padTo, greaseECH, alpnProtos, extraExts, emptySession, false)
 }
 
 func BuildClientHelloAdvanced(sni string, tls12 bool, padBeforeSNI, padTo int, greaseECH bool, alpnProtos []string, extraExts []byte, emptySession bool) []byte {
+	return BuildClientHelloShifted(sni, tls12, padBeforeSNI, padTo, greaseECH, alpnProtos, extraExts, emptySession, false)
+}
+
+func BuildClientHelloShifted(sni string, tls12 bool, padBeforeSNI, padTo int, greaseECH bool, alpnProtos []string, extraExts []byte, emptySession bool, sniAtEnd bool) []byte {
 	randBytes := make([]byte, 32)
 	_, _ = rand.Read(randBytes)
 	var sessID []byte
@@ -57,7 +61,9 @@ func BuildClientHelloAdvanced(sni string, tls12 bool, padBeforeSNI, padTo int, g
 	sniList := make([]byte, 0, 5+len(sniBytes))
 	sniList = append(sniList, byte((len(sniBytes)+3)>>8), byte(len(sniBytes)+3), 0x00, byte(len(sniBytes)>>8), byte(len(sniBytes)))
 	sniList = append(sniList, sniBytes...)
-	exts = appendU16Ext(exts, 0x0000, sniList)
+	if !sniAtEnd {
+		exts = appendU16Ext(exts, 0x0000, sniList)
+	}
 
 	if len(alpnProtos) == 0 {
 		alpnProtos = []string{"h2", "http/1.1"}
@@ -92,6 +98,9 @@ func BuildClientHelloAdvanced(sni string, tls12 bool, padBeforeSNI, padTo int, g
 		ech := make([]byte, 168)
 		_, _ = rand.Read(ech)
 		exts = appendU16Ext(exts, 0xFE0D, ech)
+	}
+	if sniAtEnd {
+		exts = appendU16Ext(exts, 0x0000, sniList)
 	}
 	if padTo > 0 {
 		curLen := 2 + 32 + 1 + len(sessID) + 2 + len(ciphers) + 2 + 2 + len(exts) + 4
@@ -218,9 +227,12 @@ func RawTLSProbe(ctx context.Context, pn *ProbeNet, ip, sni, mode string, port i
 
 	effectiveSNI := sni
 	padBeforeSNI := 0
+	sniAtEnd := mode == "sni_end_shift"
 	switch mode {
 	case "pad_before_sni":
 		padBeforeSNI = 3500
+	case "sni_end_shift":
+		padBeforeSNI = 512
 	case "sni_upper_mixed":
 		effectiveSNI = mixedCaseSNI(sni)
 	case "sni_trailing_dot":
@@ -228,7 +240,7 @@ func RawTLSProbe(ctx context.Context, pn *ProbeNet, ip, sni, mode string, port i
 	case "clean_sni_reality":
 		effectiveSNI = "cloudflare.com"
 	}
-	hs := BuildClientHelloAdvanced(effectiveSNI, mode == "tls12", padBeforeSNI, 0, mode == "ech_grease", nil, nil, false)
+	hs := BuildClientHelloShifted(effectiveSNI, mode == "tls12", padBeforeSNI, 0, mode == "ech_grease", nil, nil, false, sniAtEnd)
 	t1 := time.Now()
 	var writeErr error
 
@@ -268,6 +280,36 @@ func RawTLSProbe(ctx context.Context, pn *ProbeNet, ip, sni, mode string, port i
 						writeErr = wErr
 					} else {
 						time.Sleep(15 * time.Millisecond)
+						_, writeErr = conn.Write(rec[cut:])
+					}
+				}
+			}
+		} else {
+			_, writeErr = conn.Write(rec)
+		}
+	case "hdr_mid_sni":
+		rec := wrapTLSRecord(hs)
+		idx := strings.Index(string(rec), effectiveSNI)
+		cut := len(rec) / 2
+		if idx > 5 {
+			cut = idx + maxInt(1, len(effectiveSNI)/2)
+		}
+		if cut > len(rec) {
+			cut = len(rec)
+		}
+		if len(rec) > 5 && cut > 5 {
+			if _, wErr := conn.Write(rec[:3]); wErr != nil {
+				writeErr = wErr
+			} else {
+				time.Sleep(10 * time.Millisecond)
+				if _, wErr := conn.Write(rec[3:5]); wErr != nil {
+					writeErr = wErr
+				} else {
+					time.Sleep(10 * time.Millisecond)
+					if _, wErr := conn.Write(rec[5:cut]); wErr != nil {
+						writeErr = wErr
+					} else {
+						time.Sleep(10 * time.Millisecond)
 						_, writeErr = conn.Write(rec[cut:])
 					}
 				}
@@ -410,7 +452,7 @@ func HTTPHostProbe(ctx context.Context, pn *ProbeNet, ip, host string, timeout t
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
-	req := fmt.Sprintf("GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: FilterNet/2.5.1\r\nConnection: close\r\n\r\n", host)
+	req := fmt.Sprintf("GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: FilterNet/2.6.0\r\nConnection: close\r\n\r\n", host)
 	if _, err := conn.Write([]byte(req)); err != nil {
 		if isConnReset(err) {
 			res.BlockSig = "TCP_RST_ON_HTTP"
@@ -492,11 +534,14 @@ func RunDPIChecksWithRegion(ctx context.Context, pn *ProbeNet, rc *RegionConfig)
 		{"x_pad_before_sni", "104.16.132.229", "x.com", "pad_before_sni"},
 		{"x_clean_sni_reality", "104.16.132.229", "x.com", "clean_sni_reality"},
 		{"x_ech_grease", "104.16.132.229", "x.com", "ech_grease"},
+		{"x_hdr_mid_sni", "104.16.132.229", "x.com", "hdr_mid_sni"},
+		{"x_sni_end_shift", "104.16.132.229", "x.com", "sni_end_shift"},
+		{"x_tls12_normal", "104.16.132.229", "x.com", "tls12"},
 	}
 	out := make(map[string]TLSResult, len(specs))
 	var httpBlk HTTPBlockResult
 	var cfHTTPS HTTPFetchResult
-	sem := make(chan struct{}, 6)
+	sem := make(chan struct{}, 8)
 	var retries atomic.Int32
 	var mu sync.Mutex
 	var wg sync.WaitGroup

@@ -19,7 +19,7 @@ const (
 	AppName = "FilterNet"
 	Brand   = "V7lthronyx"
 	Author  = "Aiden Azad"
-	Version = "2.5.1"
+	Version = "2.6.0"
 	RepoURL = "https://github.com/v7lthronyx1/filternet"
 )
 
@@ -293,6 +293,11 @@ func redactSensitiveReportFields(rep *Report, rawSourceIP string) {
 	rep.Protocols.DoHDomainGoogle.Err = scrub(rep.Protocols.DoHDomainGoogle.Err)
 	rep.Protocols.NTPGoogle.Err = scrub(rep.Protocols.NTPGoogle.Err)
 	rep.Protocols.NTPCloudflare.Err = scrub(rep.Protocols.NTPCloudflare.Err)
+	rep.Protocols.IPv6Check.Err = scrub(rep.Protocols.IPv6Check.Err)
+	rep.Protocols.WSUpgradeCF.Err = scrub(rep.Protocols.WSUpgradeCF.Err)
+	for i := range rep.Protocols.RealitySNIs {
+		rep.Protocols.RealitySNIs[i].Err = scrub(rep.Protocols.RealitySNIs[i].Err)
+	}
 	for k, r := range rep.DPI {
 		r.Error = scrub(r.Error)
 		rep.DPI[k] = r
