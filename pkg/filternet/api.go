@@ -19,7 +19,7 @@ const (
 	AppName = "FilterNet"
 	Brand   = "V7lthronyx"
 	Author  = "Aiden Azad"
-	Version = "2.4.1"
+	Version = "2.6.0"
 	RepoURL = "https://github.com/v7lthronyx1/filternet"
 )
 
@@ -149,43 +149,33 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		Redacted:           opts.RedactIP,
 	}
 
-	emitProgress(opts, "probes", 12, "Running DNS, QUIC/DoQ, DPI, Fastly and Cloud diagnostics")
+	emitProgress(opts, "probes", 12, "Running DNS and encrypted transport diagnostics")
 
-	var wg sync.WaitGroup
-	wg.Add(5)
-
+	var wg1 sync.WaitGroup
+	wg1.Add(2)
 	go func() {
-		defer wg.Done()
+		defer wg1.Done()
 		rep.DNS = RunDNSChecks(ctx, pn, rc.ExtraDNSProbes...)
 	}()
-
 	go func() {
-		defer wg.Done()
+		defer wg1.Done()
 		rep.Protocols = RunProtocolChecks(ctx, pn)
 	}()
+	wg1.Wait()
 
-	go func() {
-		defer wg.Done()
-		dpiMap, httpBlk, cfHTTPS := RunDPIChecksWithRegion(ctx, pn, rc)
-		rep.DPI = dpiMap
-		rep.HTTPBlock = httpBlk
-		rep.HTTPSStatus = cfHTTPS
-	}()
+	emitProgress(opts, "dpi", 30, "Running deep DPI fingerprinting and aggressive evasion matrix")
+	dpiMap, httpBlk, cfHTTPS := RunDPIChecksWithRegion(ctx, pn, rc)
+	rep.DPI = dpiMap
+	rep.HTTPBlock = httpBlk
+	rep.HTTPSStatus = cfHTTPS
 
-	go func() {
-		defer wg.Done()
-		rep.Fastly = RunFastlyChecks(ctx, pn)
-	}()
+	emitProgress(opts, "cloud", 46, "Testing Fastly POP stall thresholds and cloud reachability")
+	if !opts.Quick {
+		rep.Cloud = RunCloudChecks(ctx, pn)
+	}
+	rep.Fastly = RunFastlyChecks(ctx, pn)
 
-	go func() {
-		defer wg.Done()
-		if !opts.Quick {
-			rep.Cloud = RunCloudChecks(ctx, pn)
-		}
-	}()
-
-	wg.Wait()
-	emitProgress(opts, "speedtest", 55, "Benchmarking Domestic vs International latency and throughput")
+	emitProgress(opts, "speedtest", 62, "Benchmarking Domestic vs International latency and throughput")
 
 	if !opts.SkipSpeedtest {
 		rep.Speedtest = RunSpeedtestComparisonWithRegion(ctx, pn, rc, stDur, opts.RedactIP)
@@ -303,6 +293,11 @@ func redactSensitiveReportFields(rep *Report, rawSourceIP string) {
 	rep.Protocols.DoHDomainGoogle.Err = scrub(rep.Protocols.DoHDomainGoogle.Err)
 	rep.Protocols.NTPGoogle.Err = scrub(rep.Protocols.NTPGoogle.Err)
 	rep.Protocols.NTPCloudflare.Err = scrub(rep.Protocols.NTPCloudflare.Err)
+	rep.Protocols.IPv6Check.Err = scrub(rep.Protocols.IPv6Check.Err)
+	rep.Protocols.WSUpgradeCF.Err = scrub(rep.Protocols.WSUpgradeCF.Err)
+	for i := range rep.Protocols.RealitySNIs {
+		rep.Protocols.RealitySNIs[i].Err = scrub(rep.Protocols.RealitySNIs[i].Err)
+	}
 	for k, r := range rep.DPI {
 		r.Error = scrub(r.Error)
 		rep.DPI[k] = r

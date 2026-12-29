@@ -1,13 +1,27 @@
-# FilterNet v2.1 (فیلترنت)
+# FilterNet v2.6.0 (فیلترنت)
 
-**موتور خالص Go با گزارش HTML تعاملی (آماده اتصال تک‌تابعی به هسته هیدیفای)، تست سرعت داخلی در برابر بین‌المللی، ممیزی خودکار سرور VPS و تولید کانفیگ (`۱۱` پروتکل، فرگمنت و QR کد) — ساخته‌شده توسط Aiden Azad ([V7lthronyx](https://github.com/v7lthronyx1))**
+**موتور خالص Go و ابزار پایتون با تم Cyber Forensic (تاریک/روشن)، فونت آفلاین Vazirmatn و JetBrains Mono، ۲۴ پروب DPI، DoH آی‌پی خالص HTTP/2، استخر Reality SNI و دستور `filternet-go diff` — ساخته‌شده توسط Aiden Azad ([V7lthronyx](https://github.com/v7lthronyx1))**
 
 > **[English README (README.md)](README.md)** · **[راهنمای اتصال به Hiddify / Go Core](docs/HIDDIFY_INTEGRATION.md)** · **[راهنمای ساده قدم‌به‌قدم فارسی](docs/BEGINNERS_GUIDE_FA.md)** · **[راهنمای ویندوز/مک/لینوکس/اندروید](docs/CROSS_PLATFORM_GUIDE.md)** · **[گزارش فنی آذر ۱۴۰۵ (AS197207)](docs/MCI_FORENSIC_FINDINGS.md)**
 
 ---
 
-## چه چیزهایی در نسخه ۲.۱ اضافه شده است؟
+## چه چیزهایی در نسخه ۲.۶.۰ اضافه شده است؟
 
+- **رابط کاربری Cyber Forensic (تاریک/روشن) و فونت آفلاین (`~195 KB`):**
+  تعبیه مستقیم فونت‌های WOFF2 فارسی (`Vazirmatn`) و انگلیسی (`JetBrains Mono`) داخل فایل HTML بدون نیاز به CDN، بازنویسی کامل نمایش موبایل (`390px`) با کارت‌های دوخطی خوانا، رفع مشکلات راست‌به‌چپ (RTL/LTR) و تفکیک امتیاز ۶ لایه سلامت.
+- **۲۴ پروب DPI و سپر مقابله با وضعیت فعلی همراه اول (`sni_end_shift`، `hdr_mid_sni`، `tls12_normal`):**
+  تشخیص افت دسترسی هاپ ۳ (`ISP_ACCESS_HOP_LOSS_DEGRADATION`)، قطع آپلود بین‌الملل (`INTL_UPLOAD_STALL_CHOKE`) و سقوط `split_2b` (`TCP_SPLIT_2B_BLOCKED_REC_REQUIRED`)، رفع خطای کاذب `AltPortsBlocked` و جلوگیری از تشخیص اشتباه روی سرورهای باز اروپا/آمریکا هنگام انتخاب `-region ir`.
+- **DoH آی‌پی خالص روی HTTP/2، استخر `Reality SNI` و اسنیپت یک‌کلیکی Hiddify / Xray:**
+  فعال‌سازی HTTP/2 برای `8.8.8.8`، `9.9.9.9` و `94.140.14.14`، پویش `cloudflare.com` / `cdn.jsdelivr.net` / `microsoft.com` / `dns.google` و افزودن خودکار `doh_fallbacks` و `loss_resilient_mux: true` در خروجی آماده کپی.
+- **ابزار مقایسه گزارش‌ها (`filternet-go diff old.json new.json [--json]`):**
+  نمایش دقیق تغییرات امتیاز، لایه‌ها، سرعت داخلی/بین‌المللی، تگ‌های DPI و تکنیک‌های دورزدن بین دو ممیزی.
+- **مجموعه تست‌های تهاجمی DPI و کشف «تله ضدفرگمنت» (`split_5b`, `rec_hdr_split`, `rec_split_10`, `sni_upper_mixed`, `pad_before_sni`, `clean_sni_reality`):**
+  به‌طور خودکار تله ضدفرگمنت اپراتور روی کلودفلر (جایی که `rec_split_2/5` باعث ریست جعلی حتی روی `cloudflare.com` می‌شود) را کشف کرده و فوراً برش ریز زیر ۵ بایت هدر TLS (`tlshello,1-5,5-15`)، شکستن هدر ۲+۳ بایتی، میکرورکورد ۱۰تایی و تغییر حروف SNI را امتحان و پیشنهاد می‌دهد.
+- **کارت آموزشی و نقشه دقیق دورزدن داخل گزارش HTML (`AggressivePlaybook`):**
+  برچسب دقیق رفتار فیلترینگ (`DPIFingerprint`)، مقایسه روش‌های موفق و شکست‌خورده، راهنمای قدم‌به‌قدم آموزشی و تنظیمات آماده کپی برای Hiddify / Xray (شامل بوت‌استرپ سالم `TCP/53` روی `1.1.1.1`، `8.8.8.8` و `9.9.9.9` هنگام مسدودیت کامل DoH/DoT) را تولید می‌کند.
+- **اصلاح پایداری روی اینترنت موبایل و مسیریابی چندکارته (`DetectGatewayForSource` + اجرای مرحله‌ای):**
+  جداسازی زمانی تست‌های DPI از دانلودهای حجیم Fastly، شناسایی دقیق گیت‌وی بر اساس `-source-ip` و پشتیبانی روان از لینک‌های موبایل `4G+` با پهنای باند محدود.
 - **موتور مستقل Pure Go بدون هیچ پکیج خارجی (`pkg/filternet`) + ابزار مستقل `cmd/filternet-go`:**
   آماده اجرا با یک فراخوانی تابع `filternet.RunToHTML(ctx, opts)` در هسته **`hiddify-core` / `sing-box` / اندروید / iOS / دسکتاپ** همراه با هوک‌های `SocketProtector` و `CustomDialContext` (بدون تغییر یا وابستگی به ابزار مستقل پایتون). ببینید: **[راهنمای اتصال هیدیفای (HIDDIFY_INTEGRATION.md)](docs/HIDDIFY_INTEGRATION.md)**.
 - **گزارش کاملاً آفلاین و دوزبانه HTML (`RunToHTML`):**

@@ -5,36 +5,64 @@ import (
 	"strings"
 )
 
+type LayerScoreBreakdown struct {
+	DNS          int `json:"dns"`
+	EncryptedDNS int `json:"encrypted_dns"`
+	Transport    int `json:"transport"`
+	DPI          int `json:"dpi"`
+	CDNCloud     int `json:"cdn_cloud"`
+	Speed        int `json:"speed"`
+}
+
 type DiagnosisSummary struct {
-	RootCauseVerdict     string   `json:"root_cause_verdict"`
-	HealthScore          int      `json:"health_score"`
-	CensorshipSeverity   string   `json:"censorship_severity"`
-	DNSSpoofed           bool     `json:"dns_spoofed"`
-	HTTPSRRStripped      bool     `json:"https_rr_stripped"`
-	DoTBlocked           bool     `json:"dot_blocked"`
-	QUICBlocked          bool     `json:"quic_blocked"`
-	DomainDoHBlocked         bool     `json:"domain_doh_blocked"`
-	BareIPDoHWorks           bool     `json:"bare_ip_doh_works"`
-	Cloudflare1111H1Broken   bool     `json:"cloudflare_1111_h1_broken,omitempty"`
-	WorkingBareIPDoH         []string `json:"working_bare_ip_doh,omitempty"`
-	SNIResetConfirmed        bool     `json:"sni_reset_confirmed"`
-	InlineHTTP302Injected    bool     `json:"inline_http302_injected"`
-	TCP53CleanFallback       bool     `json:"tcp53_clean_fallback"`
-	AltPortsBlocked          bool     `json:"alt_ports_blocked"`
-	BestEvasionMethod        string   `json:"best_evasion_method"`
-	FastlyStalledCount       int      `json:"fastly_stalled_count"`
-	FastlyAllStalled         bool     `json:"fastly_all_stalled,omitempty"`
-	FastlyHealthyPOP         string   `json:"fastly_healthy_pop"`
-	IntlSingleStreamRatio    float64  `json:"intl_single_stream_ratio,omitempty"`
-	CloudBlockedCount    int      `json:"cloud_blocked_count"`
-	CloudTotalCount      int      `json:"cloud_total_count"`
-	RecommendedProtocols []string `json:"recommended_protocols"`
-	RecommendedFragment  string   `json:"recommended_fragment"`
-	RecommendedDNS       string   `json:"recommended_dns"`
-	HeadlineFA           string   `json:"headline_fa"`
-	HeadlineEN           string   `json:"headline_en"`
-	FindingsFA           []string `json:"findings_fa"`
-	FindingsEN           []string `json:"findings_en"`
+	RootCauseVerdict       string              `json:"root_cause_verdict"`
+	HealthScore            int                 `json:"health_score"`
+	CensorshipSeverity     string              `json:"censorship_severity"`
+	DPIProfile             string              `json:"dpi_profile,omitempty"`
+	DNSSpoofed             bool                `json:"dns_spoofed"`
+	HTTPSRRStripped        bool                `json:"https_rr_stripped"`
+	DoTBlocked             bool                `json:"dot_blocked"`
+	QUICBlocked            bool                `json:"quic_blocked"`
+	UDPLargePacketDrop     bool                `json:"udp_large_packet_drop,omitempty"`
+	DomainDoHBlocked       bool                `json:"domain_doh_blocked"`
+	BareIPDoHWorks         bool                `json:"bare_ip_doh_works"`
+	Cloudflare1111H1Broken bool                `json:"cloudflare_1111_h1_broken,omitempty"`
+	WorkingBareIPDoH       []string            `json:"working_bare_ip_doh,omitempty"`
+	SNIResetConfirmed      bool                `json:"sni_reset_confirmed"`
+	MidPathRSTDetected     bool                `json:"mid_path_rst_detected,omitempty"`
+	FastestRSTMs           float64             `json:"fastest_rst_ms,omitempty"`
+	RSTLatencyRatio        float64             `json:"rst_latency_ratio,omitempty"`
+	InlineHTTP302Injected  bool                `json:"inline_http302_injected"`
+	AntiFragTrapDetected   bool                `json:"anti_frag_trap_detected,omitempty"`
+	CaseSensitiveSNIFilter bool                `json:"case_sensitive_sni_filter,omitempty"`
+	TLS12BypassDetected    bool                `json:"tls12_bypass_detected,omitempty"`
+	SNIEndShiftBypass      bool                `json:"sni_end_shift_bypass,omitempty"`
+	TCP53CleanFallback     bool                `json:"tcp53_clean_fallback"`
+	CleanTCP53Servers      []string            `json:"clean_tcp53_servers,omitempty"`
+	AltPortsBlocked        bool                `json:"alt_ports_blocked"`
+	BestEvasionMethod      string              `json:"best_evasion_method"`
+	RecommendedRealitySNI  string              `json:"recommended_reality_sni,omitempty"`
+	AccessBackboneDegraded bool                `json:"access_backbone_degraded,omitempty"`
+	UploadStallDetected    bool                `json:"upload_stall_detected,omitempty"`
+	DPIFingerprint         []string            `json:"dpi_fingerprint,omitempty"`
+	WorkingEvasions        []string            `json:"working_evasions,omitempty"`
+	BlockedEvasions        []string            `json:"blocked_evasions,omitempty"`
+	LayerScores            LayerScoreBreakdown `json:"layer_scores,omitempty"`
+	FastlyStalledCount     int                 `json:"fastly_stalled_count"`
+	FastlyAllStalled       bool                `json:"fastly_all_stalled,omitempty"`
+	FastlyHealthyPOP       string              `json:"fastly_healthy_pop"`
+	IntlSingleStreamRatio  float64             `json:"intl_single_stream_ratio,omitempty"`
+	CloudBlockedCount      int                 `json:"cloud_blocked_count"`
+	CloudTotalCount        int                 `json:"cloud_total_count"`
+	RecommendedProtocols   []string            `json:"recommended_protocols"`
+	RecommendedFragment    string              `json:"recommended_fragment"`
+	RecommendedDNS         string              `json:"recommended_dns"`
+	HeadlineFA             string              `json:"headline_fa"`
+	HeadlineEN             string              `json:"headline_en"`
+	FindingsFA             []string            `json:"findings_fa"`
+	FindingsEN             []string            `json:"findings_en"`
+	AggressivePlaybookFA   []string            `json:"aggressive_playbook_fa,omitempty"`
+	AggressivePlaybookEN   []string            `json:"aggressive_playbook_en,omitempty"`
 }
 
 func BuildDiagnosisSummary(rep *Report) DiagnosisSummary {
@@ -48,13 +76,22 @@ func BuildDiagnosisSummary(rep *Report) DiagnosisSummary {
 		RecommendedDNS:       "https://1.1.1.1/dns-query",
 	}
 
+	httpsRRStripped := 0
+	httpsRROK := 0
 	for key, r := range rep.DNS {
 		if strings.HasPrefix(r.Verdict, "SINKHOLE") || strings.HasPrefix(r.Verdict, "FORCED_SAFESEARCH") || strings.HasPrefix(r.Verdict, "PRIVATE_HIJACK") {
 			sum.DNSSpoofed = true
 		}
-		if strings.Contains(key, "https_rr") && strings.Contains(r.Verdict, "STRIPPED") {
-			sum.HTTPSRRStripped = true
+		if strings.Contains(key, "https_rr") {
+			if strings.Contains(r.Verdict, "STRIPPED") {
+				httpsRRStripped++
+			} else if strings.HasPrefix(r.Verdict, "OK") {
+				httpsRROK++
+			}
 		}
+	}
+	if httpsRRStripped > 0 && httpsRROK == 0 {
+		sum.HTTPSRRStripped = true
 	}
 
 	p := rep.Protocols
@@ -87,39 +124,165 @@ func BuildDiagnosisSummary(rep *Report) DiagnosisSummary {
 	} else if sum.DomainDoHBlocked {
 		sum.RecommendedDNS = "tunnel_dns_only"
 	}
+	var cleanTCP53Servers []string
 	if sum.DNSSpoofed {
-		if t53, ok := rep.DNS["tcp53_1111_x"]; ok && strings.HasPrefix(t53.Verdict, "OK") {
+		for _, pair := range []struct {
+			key string
+			ip  string
+		}{
+			{"tcp53_1111_x", "1.1.1.1"},
+			{"tcp53_8888_x", "8.8.8.8"},
+			{"tcp53_9999_x", "9.9.9.9"},
+		} {
+			if t53, ok := rep.DNS[pair.key]; ok && strings.HasPrefix(t53.Verdict, "OK") {
+				cleanTCP53Servers = append(cleanTCP53Servers, pair.ip)
+			}
+		}
+		if len(cleanTCP53Servers) > 0 {
 			sum.TCP53CleanFallback = true
+			sum.CleanTCP53Servers = cleanTCP53Servers
 		}
 	}
-	if p.PortQuiz443.OK && (!p.PortQuiz8443.OK || !p.PortQuiz2083.OK || !p.PortQuiz51820.OK) {
-		sum.AltPortsBlocked = true
+	if p.PortQuiz443.OK {
+		altFail := 0
+		if !p.PortQuiz8443.OK {
+			altFail++
+		}
+		if !p.PortQuiz2083.OK {
+			altFail++
+		}
+		if !p.PortQuiz51820.OK {
+			altFail++
+		}
+		if altFail >= 2 {
+			sum.AltPortsBlocked = true
+		}
 	}
+	if sum.QUICBlocked && (p.NTPGoogle.OK || p.NTPCloudflare.OK) {
+		sum.UDPLargePacketDrop = true
+	}
+	sum.RecommendedRealitySNI = pickRecommendedRealitySNI(p.RealitySNIs)
 
-	d := rep.DPI
+	var d map[string]TLSResult
+	d = rep.DPI
+	synTrapConfirmed := false
 	if d != nil {
-		if !d["synthetic_hetzner_404"].OK && d["synthetic_hetzner_ctrl"].OK {
+		synH := d["synthetic_hetzner_404"]
+		synV := d["synthetic_vultr_404"]
+		synActiveInject := synH.Outcome == "TCP_RST_INJECTED" || strings.HasPrefix(synH.Outcome, "RAW_HTTP_") ||
+			synV.Outcome == "TCP_RST_INJECTED" || strings.HasPrefix(synV.Outcome, "RAW_HTTP_")
+		synCorroboratedDrop := !synH.OK && d["synthetic_hetzner_ctrl"].OK &&
+			((!d["x_normal"].OK && d["x_normal"].Outcome != "" && d["x_normal"].Outcome != "TCP_TIMEOUT") ||
+				d["do_spaces_normal"].Outcome == "TCP_RST_INJECTED" ||
+				strings.HasPrefix(d["do_spaces_normal"].Outcome, "RAW_HTTP_"))
+		synTrapConfirmed = synActiveInject || synCorroboratedDrop
+		if synTrapConfirmed ||
+			d["x_normal"].Outcome == "TCP_RST_INJECTED" ||
+			d["x_rec_split_2"].Outcome == "TCP_RST_INJECTED" {
 			sum.SNIResetConfirmed = true
 		}
 		for _, dr := range d {
 			if strings.HasPrefix(dr.Outcome, "RAW_HTTP_") {
 				sum.InlineHTTP302Injected = true
-				break
+			}
+			if dr.Outcome == "TCP_RST_INJECTED" && dr.TCPMs >= 5.0 && dr.TLSMs > 0 && dr.TLSMs < dr.TCPMs*0.65 {
+				if !sum.MidPathRSTDetected || dr.TLSMs < sum.FastestRSTMs {
+					sum.MidPathRSTDetected = true
+					sum.FastestRSTMs = round2(dr.TLSMs)
+					sum.RSTLatencyRatio = round2(dr.TLSMs / dr.TCPMs)
+				}
 			}
 		}
+		if !sum.InlineHTTP302Injected {
+			for _, cr := range rep.Cloud {
+				if strings.HasPrefix(cr.Outcome, "RAW_HTTP_") {
+					sum.InlineHTTP302Injected = true
+					break
+				}
+			}
+		}
+		if (d["cloudflare_tls"].OK && d["cf_clean_rec_split_2"].Outcome == "TCP_RST_INJECTED") ||
+			((d["x_rec_split_2"].Outcome == "TCP_RST_INJECTED" || d["x_rec_split_5"].Outcome == "TCP_RST_INJECTED") &&
+				(d["x_split_5b"].OK || d["x_rec_hdr_split"].OK || d["x_hdr_mid_sni"].OK || d["x_rec_split_10"].OK)) {
+			sum.AntiFragTrapDetected = true
+		}
+		if (isActiveDPIOutcome(d["x_normal"].Outcome) && d["x_sni_mixed_case"].OK) ||
+			(isActiveDPIOutcome(d["do_spaces_normal"].Outcome) && d["do_spaces_sni_mixed"].OK) {
+			sum.CaseSensitiveSNIFilter = true
+		}
+		if isActiveDPIOutcome(d["x_normal"].Outcome) && d["x_tls12_normal"].OK {
+			sum.TLS12BypassDetected = true
+		}
+		if isActiveDPIOutcome(d["x_normal"].Outcome) && d["x_sni_end_shift"].OK {
+			sum.SNIEndShiftBypass = true
+		}
+
+		evasionSpecs := []struct {
+			key  string
+			name string
+		}{
+			{"x_clean_sni_reality", "clean_sni_reality"},
+			{"x_hdr_mid_sni", "hdr_mid_sni"},
+			{"x_split_5b", "split_5b"},
+			{"x_rec_hdr_split", "rec_hdr_split"},
+			{"x_sni_end_shift", "sni_end_shift"},
+			{"x_split_2b", "split_2b"},
+			{"x_rec_split_10", "rec_split_10"},
+			{"x_sni_mixed_case", "sni_upper_mixed"},
+			{"x_tls12_normal", "tls12_normal"},
+			{"x_pad_before_sni", "pad_before_sni"},
+			{"x_rec_split_2", "rec_split_2"},
+			{"x_rec_split_5", "rec_split_5"},
+			{"x_ech_grease", "ech_grease"},
+		}
+		for _, es := range evasionSpecs {
+			dr, exists := d[es.key]
+			if !exists {
+				continue
+			}
+			if dr.OK {
+				sum.WorkingEvasions = append(sum.WorkingEvasions, es.name)
+			} else if dr.Outcome == "TCP_RST_INJECTED" || strings.HasPrefix(dr.Outcome, "RAW_HTTP_") {
+				sum.BlockedEvasions = append(sum.BlockedEvasions, es.name+" ("+dr.Outcome+")")
+			}
+		}
+
 		if !d["x_normal"].OK {
-			if d["x_split_2b"].OK && !d["x_rec_split_2"].OK && !d["x_rec_split_5"].OK {
+			if sum.AntiFragTrapDetected && (d["x_hdr_mid_sni"].OK || d["x_rec_hdr_split"].OK || d["x_split_5b"].OK) {
+				sum.BestEvasionMethod = "tls_header_micro_split"
+				sum.RecommendedFragment = "tlshello,1-5,5-15"
+			} else if d["x_hdr_mid_sni"].OK && !d["x_rec_split_2"].OK {
+				sum.BestEvasionMethod = "tls_header_micro_split"
+				sum.RecommendedFragment = "tlshello,1-5,5-15"
+			} else if d["x_sni_end_shift"].OK && !d["x_rec_split_2"].OK {
+				sum.BestEvasionMethod = "sni_end_shift"
+				sum.RecommendedFragment = "tlshello,1-5,5-15"
+			} else if d["x_rec_split_10"].OK && !d["x_rec_split_2"].OK {
+				sum.BestEvasionMethod = "tls_micro_record_10"
+				sum.RecommendedFragment = "tlshello,10-20,10-20"
+			} else if d["x_split_2b"].OK && !d["x_rec_split_2"].OK && !d["x_rec_split_5"].OK {
 				sum.BestEvasionMethod = "tcp_split_2b"
 				sum.RecommendedFragment = "tlshello,2-10,1-3"
 			} else if d["x_rec_split_2"].OK || d["x_rec_split_5"].OK {
 				sum.BestEvasionMethod = "tls_record_fragment"
 				sum.RecommendedFragment = "tlshello,10-30,1-5"
-			} else if d["x_split_2b"].OK {
-				sum.BestEvasionMethod = "tcp_split_2b"
-				sum.RecommendedFragment = "tlshello,2-10,1-3"
+			} else if d["x_sni_mixed_case"].OK {
+				sum.BestEvasionMethod = "sni_case_normalization"
+				sum.RecommendedFragment = "tlshello,1-5,5-15"
 			} else {
 				sum.BestEvasionMethod = "reality_xhttp_recommended"
-				sum.RecommendedFragment = "tlshello,10-30,1-5"
+				sum.RecommendedFragment = "tlshello,1-5,5-15"
+			}
+		} else if sum.AntiFragTrapDetected {
+			if d["x_hdr_mid_sni"].OK || d["x_rec_hdr_split"].OK || d["x_split_5b"].OK {
+				sum.BestEvasionMethod = "tls_header_micro_split"
+				sum.RecommendedFragment = "tlshello,1-5,5-15"
+			} else if d["x_rec_split_10"].OK {
+				sum.BestEvasionMethod = "tls_micro_record_10"
+				sum.RecommendedFragment = "tlshello,10-20,10-20"
+			} else {
+				sum.BestEvasionMethod = "tls_header_micro_split"
+				sum.RecommendedFragment = "tlshello,1-5,5-15"
 			}
 		}
 	}
@@ -170,9 +333,53 @@ func BuildDiagnosisSummary(rep *Report) DiagnosisSummary {
 	if sum.DomainDoHBlocked {
 		penalty += 10
 	}
+	httpBlockConfirmed := isConfirmedHTTPBlockSig(rep.HTTPBlock.BlockSig)
+	if httpBlockConfirmed {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, rep.HTTPBlock.BlockSig)
+	}
+	if sum.InlineHTTP302Injected {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "INLINE_HTTP302_ON_443")
+	}
+	if sum.AntiFragTrapDetected {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "ANTI_FRAG_RST_TRAP_ON_CDN")
+	} else if sum.SNIResetConfirmed {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "SNI_RESET_INJECTION")
+	}
+	if sum.MidPathRSTDetected {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "MID_PATH_RST_TIMING_PROOF")
+	}
+	if sum.CaseSensitiveSNIFilter {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "CASE_SENSITIVE_SNI_DPI")
+	}
+	if sum.TLS12BypassDetected {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "TLS12_PARSER_BYPASS")
+	}
+	if sum.SNIEndShiftBypass {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "SNI_END_SHIFT_BYPASS")
+	}
+	if sum.QUICBlocked {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "QUIC_UDP_BLACKHOLE")
+	}
+	if sum.UDPLargePacketDrop {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "UDP_LARGE_PACKET_DROP")
+	}
+	if strings.Contains(strings.ToLower(p.DoT1111.Err), "does not look like a tls handshake") ||
+		strings.Contains(strings.ToLower(p.DoTAdGuard.Err), "does not look like a tls handshake") {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "DOT_853_HTTP302_INJECTED")
+	}
+	if sum.DomainDoHBlocked && !sum.BareIPDoHWorks {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "ALL_ENCRYPTED_DNS_BLOCKED")
+	}
+	if sum.TCP53CleanFallback {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "TCP53_CLEAN_BYPASS")
+	}
+	if sum.FastlyStalledCount > 0 {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "FASTLY_STALL_DETECTED")
+	}
+
 	if sum.SNIResetConfirmed {
 		penalty += 20
-	} else if sum.InlineHTTP302Injected {
+	} else if sum.InlineHTTP302Injected || sum.AntiFragTrapDetected || httpBlockConfirmed {
 		penalty += 20
 	}
 	if sum.AltPortsBlocked {
@@ -204,11 +411,24 @@ func BuildDiagnosisSummary(rep *Report) DiagnosisSummary {
 	localRealLoss := st.LocalGateway.Target != "" &&
 		((st.LocalGateway.LossPct >= 25 && st.LocalGateway.LossPct < 100) ||
 			(st.LocalGateway.LossPct >= 25 && (st.DomesticTier.LossPct >= 15 || !st.DomesticTier.OK)))
+	accessShared := st.ForeignTier.Sent == 0 || !st.ForeignTier.OK || st.ForeignTier.LossPct >= 10 || st.ForeignTier.MedianMs >= 110
+	sum.AccessBackboneDegraded = !localRealLoss && accessShared && st.DomesticTier.Sent > 0 && (st.DomesticTier.LossPct >= 15 || st.DomesticTier.MedianMs >= 130)
+	sum.UploadStallDetected = (st.International.UploadSupported && st.International.UploadMbps > 0 && st.International.UploadMbps < 0.25 && st.Domestic.DownloadMbps >= 3.0) ||
+		(st.International.BytesUp > 0 && st.International.BytesUp < 200000 && st.International.UploadMbps < 0.25)
+	if sum.AccessBackboneDegraded {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "ISP_ACCESS_HOP_LOSS_DEGRADATION")
+	}
+	if sum.UploadStallDetected {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "INTL_UPLOAD_STALL_CHOKE")
+	}
+	if sum.SNIResetConfirmed && d != nil && !d["x_split_2b"].OK && (d["x_rec_split_2"].OK || d["x_rec_split_5"].OK || d["x_rec_split_10"].OK) {
+		sum.DPIFingerprint = append(sum.DPIFingerprint, "TCP_SPLIT_2B_BLOCKED_REC_REQUIRED")
+	}
 	if localRealLoss {
 		sum.RootCauseVerdict = "LOCAL_LINK_OR_SIGNAL_WEAK"
 	} else if !st.DomesticTier.OK && st.DomesticTier.Sent > 0 && st.DomesticTier.LossPct >= 40 {
 		sum.RootCauseVerdict = "DOMESTIC_BACKBONE_CONGESTED"
-	} else if sum.DNSSpoofed || sum.SNIResetConfirmed || sum.InlineHTTP302Injected || sum.QUICBlocked || sum.FastlyStalledCount > 0 {
+	} else if sum.DNSSpoofed || sum.SNIResetConfirmed || sum.InlineHTTP302Injected || sum.AntiFragTrapDetected || httpBlockConfirmed || sum.QUICBlocked || sum.FastlyStalledCount > 0 {
 		sum.RootCauseVerdict = "ISP_CORE_FILTERING_CONFIRMED"
 	} else if st.DownloadRatio >= 3.0 {
 		sum.RootCauseVerdict = "INTERNATIONAL_THROTTLING_SEVERE"
@@ -216,9 +436,26 @@ func BuildDiagnosisSummary(rep *Report) DiagnosisSummary {
 		sum.RootCauseVerdict = "CLEAN_UNFILTERED_CONNECTION"
 	}
 
-	if sum.QUICBlocked || sum.SNIResetConfirmed || sum.InlineHTTP302Injected {
+	if sum.QUICBlocked || sum.SNIResetConfirmed || sum.InlineHTTP302Injected || sum.AntiFragTrapDetected {
 		sum.RecommendedProtocols = []string{"vless-reality-xhttp", "vless-reality-vision", "vless-ws-cdn", "trojan-tls"}
 	}
+
+	switch {
+	case sum.AntiFragTrapDetected:
+		sum.DPIProfile = "ANTI_FRAG_RST_GUARD"
+	case sum.InlineHTTP302Injected:
+		sum.DPIProfile = "INLINE_HTTP302_PROXY"
+	case sum.MidPathRSTDetected || sum.SNIResetConfirmed:
+		sum.DPIProfile = "MID_PATH_RST_INJECTOR"
+	case sum.QUICBlocked:
+		sum.DPIProfile = "UDP_QUIC_DROPPER"
+	case httpBlockConfirmed:
+		sum.DPIProfile = "HTTP_BLOCKPAGE_FILTER"
+	default:
+		sum.DPIProfile = "CLEAN_PATH"
+	}
+
+	sum.LayerScores = computeLayerScores(&sum, st, httpBlockConfirmed, localRealLoss)
 
 	if sum.RootCauseVerdict == "ISP_CORE_FILTERING_CONFIRMED" {
 		sum.HeadlineEN = "Active ISP Core Censorship Confirmed (Not Your Antenna or Modem)"
@@ -271,10 +508,24 @@ func BuildDiagnosisSummary(rep *Report) DiagnosisSummary {
 	if st.International.SingleStreamMbps > 0 && st.International.MultiStreamMbps > 0 {
 		sum.IntlSingleStreamRatio = round2(st.International.SingleStreamMbps / st.International.MultiStreamMbps)
 	}
+	if sum.AccessBackboneDegraded {
+		sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("ISP access/backbone degradation impacting domestic traffic: Local GW %.1f%% loss (%.1f ms) vs Domestic tier %.1f%% loss (p50 %.1f ms).", st.LocalGateway.LossPct, st.LocalGateway.MedianMs, st.DomesticTier.LossPct, st.DomesticTier.MedianMs))
+		sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("افت شدید در لایه دسترسی/هاپ‌های اپراتور که سایت‌های داخلی را هم کند کرده است: گیت‌وی محلی %.1f%% افت (%.1f ms) در برابر مسیر داخلی %.1f%% افت (p50 %.1f ms).", st.LocalGateway.LossPct, st.LocalGateway.MedianMs, st.DomesticTier.LossPct, st.DomesticTier.MedianMs))
+	}
+	if sum.UploadStallDetected {
+		sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("International upload stall/choke detected: %.2f Mbps (%d bytes sent).", st.International.UploadMbps, st.International.BytesUp))
+		sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("اختلال یا برش شدید آپلود بین‌الملل شناسایی شد: %.2f Mbps (%d بایت ارسال‌شده).", st.International.UploadMbps, st.International.BytesUp))
+	}
 	if sum.DNSSpoofed {
 		if sum.BareIPDoHWorks {
-			sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("Plaintext DNS (ports 53 & 5353) returned spoofed sinkhole/SafeSearch IPs. Use bare-IP DoH %s.", sum.RecommendedDNS))
-			sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("درخواست‌های DNS عادی (پورت‌های 53 و 5353) با آی‌پی جعلی مسموم می‌شوند؛ از DoH مبتنی بر IP خالص (%s) استفاده کنید.", sum.RecommendedDNS))
+			allDoH := strings.Join(sum.WorkingBareIPDoH, ", ")
+			if len(sum.WorkingBareIPDoH) > 1 {
+				sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("Plaintext DNS (ports 53 & 5353) returned spoofed sinkhole/SafeSearch IPs. Working bare-IP DoH: %s (prefer HTTP/2 for 9.9.9.9).", allDoH))
+				sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("درخواست‌های DNS عادی (پورت‌های 53 و 5353) با آی‌پی جعلی مسموم می‌شوند؛ DoH آی‌پی خالص سالم: %s (برای 9.9.9.9 از HTTP/2 استفاده کنید).", allDoH))
+			} else {
+				sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("Plaintext DNS (ports 53 & 5353) returned spoofed sinkhole/SafeSearch IPs. Use bare-IP DoH %s.", sum.RecommendedDNS))
+				sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("درخواست‌های DNS عادی (پورت‌های 53 و 5353) با آی‌پی جعلی مسموم می‌شوند؛ از DoH مبتنی بر IP خالص (%s) استفاده کنید.", sum.RecommendedDNS))
+			}
 		} else {
 			sum.FindingsEN = append(sum.FindingsEN, "Plaintext DNS (ports 53 & 5353) returned spoofed IPs and no bare-IP DoH endpoint responded; route DNS inside an encrypted tunnel.")
 			sum.FindingsFA = append(sum.FindingsFA, "درخواست‌های DNS عادی (پورت‌های 53 و 5353) مسموم می‌شوند و هیچ DoH آی‌پی خالصی پاسخ نداد؛ DNS را داخل تانل رمزنگاری‌شده هدایت کنید.")
@@ -293,8 +544,12 @@ func BuildDiagnosisSummary(rep *Report) DiagnosisSummary {
 		sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("محدودیت سرعت تک‌کانکشن بین‌الملل شناسایی شد: تک‌کانکشن %.2f Mbps در برابر چندکانکشن %.2f Mbps (%d%% ظرفیت).", st.International.SingleStreamMbps, st.International.MultiStreamMbps, pct))
 	}
 	if sum.TCP53CleanFallback {
-		sum.FindingsEN = append(sum.FindingsEN, "DNS over TCP/53 (1.1.1.1) returned clean unspoofed answers while UDP/53 was forged; pair bare-IP DoH with TCP/53 fallback.")
-		sum.FindingsFA = append(sum.FindingsFA, "در حالی که UDP/53 مسموم شده، پرس‌وجوی TCP/53 روی 1.1.1.1 پاسخ واقعی برمی‌گرداند؛ در کنار DoH آی‌پی خالص، TCP/53 نیز سالم است.")
+		srvList := strings.Join(cleanTCP53Servers, ", ")
+		if srvList == "" {
+			srvList = "1.1.1.1"
+		}
+		sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("DNS over TCP/53 (%s) returned clean unspoofed answers while UDP/53 was forged; pair tunnel DNS with TCP/53 bootstrap.", srvList))
+		sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("در حالی که UDP/53 مسموم شده، پرس‌وجوی TCP/53 (%s) پاسخ واقعی برمی‌گرداند؛ بهترین پشتیبان بوت‌استرپ است.", srvList))
 	}
 	if sum.AltPortsBlocked {
 		sum.FindingsEN = append(sum.FindingsEN, "Standard TCP/443 is open while alternate HTTPS/VPN ports (8443/2083/51820) are blocked; run tunnels on TCP port 443.")
@@ -304,13 +559,52 @@ func BuildDiagnosisSummary(rep *Report) DiagnosisSummary {
 		sum.FindingsEN = append(sum.FindingsEN, "QUIC / DoQ UDP ports (443 & 853) dropped 100% while TCP/443 remained open; prefer TCP Reality (Vision/XHTTP) over UDP/Hysteria2.")
 		sum.FindingsFA = append(sum.FindingsFA, "ترافیک QUIC و DoQ روی UDP (پورت‌های 443 و 853) مسدود است در حالی که TCP/443 باز است؛ پروتکل‌های مبتنی بر TCP Reality ارجحیت دارند.")
 	}
+	if sum.UDPLargePacketDrop {
+		sum.FindingsEN = append(sum.FindingsEN, "Large UDP packets (1200B QUIC/WireGuard) are dropped while small UDP packets (48B NTP) still pass — indicating size/signature-based UDP filtering.")
+		sum.FindingsFA = append(sum.FindingsFA, "پکت‌های بزرگ UDP (مثل QUIC و WireGuard با حجم 1200B) مسدود می‌شوند در حالی که پکت‌های کوچک UDP (مثل NTP با 48B) عبور می‌کنند.")
+	}
+	if sum.MidPathRSTDetected {
+		sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("Mathematical mid-path injection proof: forged TCP RST arrived in %.1f ms (%.0f%% of the true server TCP RTT).", sum.FastestRSTMs, sum.RSTLatencyRatio*100))
+		sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("اثبات ریاضی تزریق میان‌راه: پکت RST جعلی در %.1f ms رسید که تنها %.0f%% زمان رفت‌وبرگشت واقعی سرور است.", sum.FastestRSTMs, sum.RSTLatencyRatio*100))
+	}
+	if sum.TLS12BypassDetected {
+		sum.FindingsEN = append(sum.FindingsEN, "DPI parser gap detected: TLS 1.2 ClientHello (tls12_normal) bypassed interception where standard TLS 1.3 failed.")
+		sum.FindingsFA = append(sum.FindingsFA, "نقطه ضعف پارسر DPI: درخواست TLS 1.2 بدون فرگمنت از فیلترینگ عبور کرد در حالی که TLS 1.3 متوقف شد.")
+	}
+	if sum.SNIEndShiftBypass {
+		sum.FindingsEN = append(sum.FindingsEN, "SNI offset bypass detected: shifting SNI past 512B padding to the end of ClientHello (sni_end_shift) bypassed inspection.")
+		sum.FindingsFA = append(sum.FindingsFA, "عبور از فیلترینگ با جابه‌جایی SNI: انتقال SNI به انتهای ClientHello پس از ۵۱۲ بایت پدینگ از بازرسی DPI عبور کرد.")
+	}
+	if sum.AntiFragTrapDetected {
+		sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("Anti-Fragmentation RST trap detected on Cloudflare/CDN: standard rec_split_2/5 fails with forged RST, whereas %s (%s) bypasses it cleanly.", sum.BestEvasionMethod, sum.RecommendedFragment))
+		sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("تله ضدفرگمنت روی CDN کلودفلر شناسایی شد: فرگمنت مرسوم (rec_split_2/5) با TCP RST قطع می‌شود، اما برش ریز زیر ۵ بایت (%s / %s) به‌طور کامل عبور می‌کند.", sum.RecommendedFragment, sum.BestEvasionMethod))
+	}
+	if sum.CaseSensitiveSNIFilter {
+		sum.FindingsEN = append(sum.FindingsEN, "Case-sensitive SNI inspection detected: mixed-case SNI (sni_upper_mixed) bypassed inline HTTP 302 interception.")
+		sum.FindingsFA = append(sum.FindingsFA, "حساسیت فیلتر DPI به حروف بزرگ/کوچک تایید شد: تغییر الگوی حروف SNI بدون نیاز به فرگمنت از تزریق HTTP 302 عبور کرد.")
+	}
 	if sum.InlineHTTP302Injected {
 		sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("Middlebox injected fake HTTP 302 redirects directly inside TLS/443 streams; %s bypasses interception.", sum.BestEvasionMethod))
 		sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("سامانه DPI به‌جای ریست ساده، ریدایرکت جعلی HTTP 302 را مستقیماً داخل سوکت TLS پورت 443 تزریق می‌کند؛ روش %s از آن عبور می‌کند.", sum.BestEvasionMethod))
 	}
 	if sum.SNIResetConfirmed {
-		sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("Dual-server synthetic 404 trap confirmed mid-path SNI interception; %s bypasses interception.", sum.BestEvasionMethod))
-		sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("آزمون دو-سروری SNI مصنوعی تزریق میان‌راه را تایید کرد؛ روش %s برای دور زدن موثر است.", sum.BestEvasionMethod))
+		if synTrapConfirmed {
+			if sum.BestEvasionMethod != "none_needed" {
+				sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("Dual-server synthetic 404 trap confirmed mid-path SNI interception; %s bypasses interception.", sum.BestEvasionMethod))
+				sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("آزمون دو-سروری SNI مصنوعی تزریق میان‌راه را تایید کرد؛ روش %s برای دور زدن موثر است.", sum.BestEvasionMethod))
+			} else {
+				sum.FindingsEN = append(sum.FindingsEN, "Dual-server synthetic 404 trap confirmed mid-path SNI interception.")
+				sum.FindingsFA = append(sum.FindingsFA, "آزمون دو-سروری SNI مصنوعی تزریق میان‌راه را تایید کرد.")
+			}
+		} else {
+			if sum.BestEvasionMethod != "none_needed" {
+				sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("Active mid-path TCP RST injection confirmed on TLS SNI probes; %s bypasses interception.", sum.BestEvasionMethod))
+				sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("تزریق فعال TCP RST میان‌راه روی پروب‌های TLS SNI تایید شد؛ روش %s برای دور زدن موثر است.", sum.BestEvasionMethod))
+			} else {
+				sum.FindingsEN = append(sum.FindingsEN, "Active mid-path TCP RST injection confirmed on TLS SNI probes.")
+				sum.FindingsFA = append(sum.FindingsFA, "تزریق فعال TCP RST میان‌راه روی پروب‌های TLS SNI تایید شد.")
+			}
+		}
 	}
 	if sum.FastlyStalledCount > 0 {
 		healthyEN := sum.FastlyHealthyPOP
@@ -326,5 +620,271 @@ func BuildDiagnosisSummary(rep *Report) DiagnosisSummary {
 		sum.FindingsEN = append(sum.FindingsEN, fmt.Sprintf("%d of %d cloud providers unreachable directly (e.g. Linode/DO/OVH blackholed); enable CDN fallback when hosting on affected ASNs.", sum.CloudBlockedCount, sum.CloudTotalCount))
 		sum.FindingsFA = append(sum.FindingsFA, fmt.Sprintf("%d از %d دیتاسنتر ابری مسدود یا دچار تایم‌اوت هستند؛ برای سرورهای آسیب‌دیده حتماً از CDN یا رنج سالم استفاده کنید.", sum.CloudBlockedCount, sum.CloudTotalCount))
 	}
+
+	buildAggressivePlaybook(&sum, rep, d, cleanTCP53Servers)
 	return sum
+}
+
+func isConfirmedHTTPBlockSig(sig string) bool {
+	return strings.HasPrefix(sig, "ISP_HTTP_BLOCKPAGE") || sig == "TCP_RST_ON_HTTP"
+}
+
+func isActiveDPIOutcome(outcome string) bool {
+	return outcome == "TCP_RST_INJECTED" || strings.HasPrefix(outcome, "RAW_HTTP_")
+}
+
+func clampScore(v int) int {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
+func computeLayerScores(sum *DiagnosisSummary, st SpeedtestReport, httpBlockConfirmed bool, localRealLoss bool) LayerScoreBreakdown {
+	dns := 100
+	if sum.DNSSpoofed {
+		dns -= 55
+		if sum.TCP53CleanFallback {
+			dns += 15
+		}
+	}
+	if sum.HTTPSRRStripped {
+		dns -= 20
+	}
+
+	encDNS := 100
+	if sum.DoTBlocked {
+		encDNS -= 30
+	}
+	if sum.DomainDoHBlocked {
+		encDNS -= 30
+	}
+	if !sum.BareIPDoHWorks && (sum.DoTBlocked || sum.DomainDoHBlocked) {
+		encDNS -= 35
+	}
+	if sum.Cloudflare1111H1Broken {
+		encDNS -= 10
+	}
+
+	transport := 100
+	if sum.QUICBlocked {
+		transport -= 50
+	}
+	if sum.AltPortsBlocked {
+		transport -= 25
+	}
+
+	dpi := 100
+	if sum.SNIResetConfirmed {
+		dpi -= 35
+	}
+	if sum.InlineHTTP302Injected {
+		dpi -= 35
+	}
+	if sum.AntiFragTrapDetected {
+		dpi -= 25
+	}
+	if httpBlockConfirmed {
+		dpi -= 20
+	}
+
+	cdn := 100
+	if sum.FastlyAllStalled {
+		cdn -= 45
+	} else if sum.FastlyStalledCount > 0 {
+		cdn -= 25
+	}
+	if sum.CloudTotalCount > 0 && sum.CloudBlockedCount > 0 {
+		if sum.CloudBlockedCount*2 >= sum.CloudTotalCount {
+			cdn -= 45
+		} else {
+			cdn -= 25
+		}
+	}
+
+	spd := 100
+	if st.DownloadRatio >= 3.0 {
+		spd -= 45
+	} else if st.DownloadRatio >= 2.0 {
+		spd -= 20
+	}
+	if st.Domestic.OK && !st.International.OK && st.International.Err != "" {
+		spd -= 45
+	}
+	if sum.AccessBackboneDegraded {
+		spd -= 30
+	}
+	if st.ForeignTier.Sent > 0 && st.ForeignTier.LossPct >= 20 && !localRealLoss {
+		spd -= 15
+	}
+	if sum.UploadStallDetected {
+		spd -= 15
+	}
+	if sum.IntlSingleStreamRatio > 0 && sum.IntlSingleStreamRatio < 0.70 && st.International.MultiStreamMbps >= 10 {
+		spd -= 20
+	}
+	if localRealLoss {
+		spd -= 40
+	}
+
+	return LayerScoreBreakdown{
+		DNS:          clampScore(dns),
+		EncryptedDNS: clampScore(encDNS),
+		Transport:    clampScore(transport),
+		DPI:          clampScore(dpi),
+		CDNCloud:     clampScore(cdn),
+		Speed:        clampScore(spd),
+	}
+}
+
+func pickRecommendedRealitySNI(pool []RealitySNIResult) string {
+	for _, r := range pool {
+		if r.OK && r.TLS13 && r.H2 {
+			return r.SNI
+		}
+	}
+	for _, r := range pool {
+		if r.OK {
+			return r.SNI
+		}
+	}
+	return "cloudflare.com"
+}
+
+func parseFragmentBounds(rule string) (string, string, string) {
+	if rule == "" || rule == "none" {
+		return "tlshello", "0", "0"
+	}
+	parts := strings.Split(rule, ",")
+	if len(parts) >= 3 {
+		return parts[0], parts[1], parts[2]
+	}
+	return "tlshello", "1-5", "5-15"
+}
+
+func BuildHiddifySnippetJSON(sum DiagnosisSummary) string {
+	packets, length, interval := parseFragmentBounds(sum.RecommendedFragment)
+	sni := nonEmpty(sum.RecommendedRealitySNI, "cloudflare.com")
+	dns := nonEmpty(sum.RecommendedDNS, "https://1.1.1.1/dns-query")
+	extra := ""
+	if len(sum.WorkingBareIPDoH) > 1 {
+		fallbacks := make([]string, 0, len(sum.WorkingBareIPDoH)-1)
+		for _, u := range sum.WorkingBareIPDoH[1:] {
+			fallbacks = append(fallbacks, fmt.Sprintf("%q", u))
+		}
+		extra += fmt.Sprintf(",\n  \"doh_fallbacks\": [%s]", strings.Join(fallbacks, ", "))
+	}
+	if sum.AccessBackboneDegraded || (sum.IntlSingleStreamRatio > 0 && sum.IntlSingleStreamRatio < 0.70) {
+		extra += ",\n  \"loss_resilient_mux\": true"
+	}
+	if sum.RecommendedFragment == "" || sum.RecommendedFragment == "none" {
+		return fmt.Sprintf("{\n  \"dns\": \"%s\",\n  \"enable_tls_fragment\": false,\n  \"reality_sni\": \"%s\",\n  \"stack\": %q%s\n}", dns, sni, strings.Join(sum.RecommendedProtocols, ", "), extra)
+	}
+	return fmt.Sprintf("{\n  \"dns\": \"%s\",\n  \"enable_tls_fragment\": true,\n  \"tls_fragment_size\": \"%s\",\n  \"tls_fragment_sleep\": \"%s\",\n  \"tls_tricks_packets\": \"%s\",\n  \"reality_sni\": \"%s\",\n  \"stack\": %q%s\n}", dns, length, interval, packets, sni, strings.Join(sum.RecommendedProtocols, ", "), extra)
+}
+
+func BuildXrayFragmentJSON(sum DiagnosisSummary) string {
+	packets, length, interval := parseFragmentBounds(sum.RecommendedFragment)
+	sni := nonEmpty(sum.RecommendedRealitySNI, "cloudflare.com")
+	extra := ""
+	if len(sum.WorkingBareIPDoH) > 1 {
+		fallbacks := make([]string, 0, len(sum.WorkingBareIPDoH))
+		for _, u := range sum.WorkingBareIPDoH {
+			fallbacks = append(fallbacks, fmt.Sprintf("%q", u))
+		}
+		extra += fmt.Sprintf(",\n  \"dohServers\": [%s]", strings.Join(fallbacks, ", "))
+	}
+	if sum.AccessBackboneDegraded || (sum.IntlSingleStreamRatio > 0 && sum.IntlSingleStreamRatio < 0.70) {
+		extra += ",\n  \"mux\": { \"enabled\": true, \"concurrency\": 4 }"
+	}
+	if sum.RecommendedFragment == "" || sum.RecommendedFragment == "none" {
+		return fmt.Sprintf("{\n  \"outbounds\": [\n    {\n      \"tag\": \"direct\",\n      \"protocol\": \"freedom\",\n      \"settings\": { \"domainStrategy\": \"UseIPv4\" }\n    }\n  ],\n  \"realityServerName\": \"%s\"%s\n}", sni, extra)
+	}
+	return fmt.Sprintf("{\n  \"tag\": \"fragment\",\n  \"protocol\": \"freedom\",\n  \"settings\": {\n    \"fragment\": {\n      \"packets\": \"%s\",\n      \"length\": \"%s\",\n      \"interval\": \"%s\"\n    }\n  },\n  \"realityServerName\": \"%s\"%s\n}", packets, length, interval, sni, extra)
+}
+
+func BuildShareSummary(rep *Report, lang string) string {
+	s := rep.Summary
+	fp := "none"
+	if len(s.DPIFingerprint) > 0 {
+		fp = strings.Join(s.DPIFingerprint, ", ")
+	}
+	ev := "none"
+	if len(s.WorkingEvasions) > 0 {
+		ev = strings.Join(s.WorkingEvasions, ", ")
+	}
+	if lang == "en" {
+		return fmt.Sprintf(
+			"FilterNet v%s (%s) | Region: %s | Verdict: %s (%d/100, %s)\nDPI Profile: %s | Fingerprint: %s\nDNS: %s | Fragment: %s | Reality SNI: %s\nSpeed: Dom %.2f Mbps / Intl %.2f Mbps (ratio %.2fx)\nWorking Evasions: %s\nRepo: %s",
+			rep.Version, rep.Brand, nonEmpty(rep.Region, "global"), s.RootCauseVerdict, s.HealthScore, s.CensorshipSeverity,
+			nonEmpty(s.DPIProfile, "CLEAN_PATH"), fp,
+			s.RecommendedDNS, s.RecommendedFragment, nonEmpty(s.RecommendedRealitySNI, "cloudflare.com"),
+			rep.Speedtest.Domestic.DownloadMbps, rep.Speedtest.International.DownloadMbps, rep.Speedtest.DownloadRatio,
+			ev, rep.RepoURL,
+		)
+	}
+	return fmt.Sprintf(
+		"گزارش FilterNet v%s (%s) | منطقه: %s\nحکم: %s | امتیاز سلامت: %d/100 (%s)\nپروفایل DPI: %s | اثرانگشت: %s\nDNS: %s | فرگمنت: %s | SNI ریالیتی: %s\nسرعت: داخل %.2f Mbps / بین‌الملل %.2f Mbps (نسبت %.2fx)\nبایپس‌های موفق: %s\n%s",
+		rep.Version, rep.Brand, nonEmpty(rep.Region, "global"), s.RootCauseVerdict, s.HealthScore, s.CensorshipSeverity,
+		nonEmpty(s.DPIProfile, "CLEAN_PATH"), fp,
+		s.RecommendedDNS, s.RecommendedFragment, nonEmpty(s.RecommendedRealitySNI, "cloudflare.com"),
+		rep.Speedtest.Domestic.DownloadMbps, rep.Speedtest.International.DownloadMbps, rep.Speedtest.DownloadRatio,
+		ev, rep.RepoURL,
+	)
+}
+
+func buildAggressivePlaybook(sum *DiagnosisSummary, rep *Report, d map[string]TLSResult, cleanTCP53 []string) {
+	if sum.RootCauseVerdict == "CLEAN_UNFILTERED_CONNECTION" {
+		sum.AggressivePlaybookEN = append(sum.AggressivePlaybookEN, "Path is clean; direct WireGuard, Hysteria2, and standard TLS require no aggressive splitting.")
+		sum.AggressivePlaybookFA = append(sum.AggressivePlaybookFA, "مسیر فعلی بدون فیلترینگ است؛ پروتکل‌های مستقیم بدون فرگمنت قابل استفاده هستند.")
+		return
+	}
+	if d != nil && d["x_clean_sni_reality"].OK {
+		sum.AggressivePlaybookEN = append(sum.AggressivePlaybookEN, "Primary Transport: Use VLESS + Reality (XHTTP or Vision) on TCP/443 with a clean, unblocked SNI — verified 100% passable here without fragmentation traps.")
+		sum.AggressivePlaybookFA = append(sum.AggressivePlaybookFA, "اولویت اول (پروتکل مقاوم): VLESS + Reality (XHTTP یا Vision) روی TCP/443 با SNI سالم؛ بدون درگیر شدن با تله فرگمنت مستقیماً عبور می‌کند.")
+	}
+	if sum.AntiFragTrapDetected {
+		sum.AggressivePlaybookEN = append(sum.AggressivePlaybookEN, "Countering Anti-Frag Trap: Classic record-level splits (rec_split_2/5, tlshello,10-30) trigger forged TCP RST on Cloudflare IPs here. Switch fragment parameters to sub-5B TLS record-header split (tlshello,1-5,5-15), 2-byte TCP pacing, or 10-record micro-fragmentation.")
+		sum.AggressivePlaybookFA = append(sum.AggressivePlaybookFA, "دورزدن تله ضدفرگمنت (حیاتی): برخلاف تنظیمات قدیمی، فرگمنت معمولی (10-30 / rec_split_2) روی کلودفلر این اپراتور پکت RST می‌خورد! از برش زیر ۵ بایت هدر TLS (tlshello,1-5,5-15) یا میکرورکورد ۱۰تایی (rec_split_10) و split_2b استفاده کنید.")
+	} else if sum.BestEvasionMethod != "none_needed" && len(sum.WorkingEvasions) > 0 {
+		sum.AggressivePlaybookEN = append(sum.AggressivePlaybookEN, fmt.Sprintf("Verified Bypass Order: Prefer %s (%s) over raw TLS whenever routing through CDN TLS tunnels.", sum.BestEvasionMethod, sum.RecommendedFragment))
+		sum.AggressivePlaybookFA = append(sum.AggressivePlaybookFA, fmt.Sprintf("روش فرگمنت تاییدشده برای تانل CDN: تنظیم %s (%s) بر پایه آزمایش واقعی این خط.", sum.RecommendedFragment, sum.BestEvasionMethod))
+	}
+	if sum.AccessBackboneDegraded || (sum.SNIResetConfirmed && d != nil && !d["x_split_2b"].OK && (d["x_rec_split_2"].OK || d["x_rec_split_5"].OK || d["x_rec_split_10"].OK)) {
+		sum.AggressivePlaybookEN = append(sum.AggressivePlaybookEN, "High-Loss / Record-Split Tuning: Avoid tiny 2-byte TCP splitting (split_2b) — it triggers RSTs and amplifies timeouts under packet loss. Prefer compact TLS record fragmentation (tlshello,10-30,1-5 or tlshello,10-20,10-20) paired with VLESS Reality XHTTP/Vision and server-side BBR.")
+		sum.AggressivePlaybookFA = append(sum.AggressivePlaybookFA, "بهینه‌سازی برای خط پُرافت و جلوگیری از خطای split_2b: از تکه‌تکه کردن ریز ۲بایتی TCP (split_2b) دوری کنید چون هم RST می‌خورد و هم روی خط دارای افت پکت تایم‌اوت را تشدید می‌کند. از TLS Record Fragment فشرده (tlshello,10-30,1-5 یا tlshello,10-20,10-20) همراه با VLESS Reality XHTTP/Vision و BBR سمت سرور استفاده کنید.")
+	}
+	if sum.CaseSensitiveSNIFilter {
+		sum.AggressivePlaybookEN = append(sum.AggressivePlaybookEN, "DPI Parser Weakness (Mixed-Case SNI): The active inline HTTP 302 inspector matches SNI case-sensitively and lets mixed-case hostnames pass.")
+		sum.AggressivePlaybookFA = append(sum.AggressivePlaybookFA, "نقطه ضعف پارسر DPI: سامانه تزریق HTTP 302 به حروف بزرگ و کوچک SNI حساس است (تست sni_upper_mixed بدون فرگمنت عبور کرد).")
+	}
+	if sum.DNSSpoofed {
+		if sum.BareIPDoHWorks {
+			sum.AggressivePlaybookEN = append(sum.AggressivePlaybookEN, fmt.Sprintf("DNS Survival: Use working bare-IP DoH (%s) + tunnel DNS; avoid plaintext UDP/53 and domain DoH.", sum.RecommendedDNS))
+			sum.AggressivePlaybookFA = append(sum.AggressivePlaybookFA, fmt.Sprintf("بقا در لایه DNS: از DoH مبتنی بر آی‌پی (%s) یا DNS داخل تانل استفاده کنید و سراغ UDP/53 نروید.", sum.RecommendedDNS))
+		} else if sum.TCP53CleanFallback {
+			srv := strings.Join(cleanTCP53, ", ")
+			sum.AggressivePlaybookEN = append(sum.AggressivePlaybookEN, fmt.Sprintf("DNS Survival: All DoH/DoT/QUIC probes failed directly; force all client DNS inside the encrypted tunnel, and use TCP/53 (%s) only for initial endpoint resolution.", srv))
+			sum.AggressivePlaybookFA = append(sum.AggressivePlaybookFA, fmt.Sprintf("بقا در لایه DNS: چون DoH و DoT مستقیم مسدودند، تمام DNS کاربر را داخل تانل ببرید و برای Resolve اولیه سرور فقط از TCP/53 روی (%s) کمک بگیرید.", srv))
+		} else {
+			sum.AggressivePlaybookEN = append(sum.AggressivePlaybookEN, "DNS Survival: Both UDP/53 and TCP/53 are hijacked and direct DoH/DoT failed — resolve endpoints inside the tunnel or via hard-coded server IPs.")
+			sum.AggressivePlaybookFA = append(sum.AggressivePlaybookFA, "بقا در لایه DNS: هم UDP/53 و هم TCP/53 و DoH مسدود یا مسموم هستند — آدرس سرور را با IP مستقیم وارد کرده و DNS را کاملاً داخل تانل ببندید.")
+		}
+	}
+	if sum.QUICBlocked {
+		sum.AggressivePlaybookEN = append(sum.AggressivePlaybookEN, "Transport Selection: QUIC/UDP 443 and DoQ/853 are blackholed; avoid Hysteria2/TUIC/HTTP3 direct modes unless wrapped inside TCP Reality.")
+		sum.AggressivePlaybookFA = append(sum.AggressivePlaybookFA, "انتخاب پروتکل انتقال: ترافیک UDP/QUIC روی 443 و 853 کامل دراپ می‌شود؛ از Hysteria2 و TUIC مستقیم دوری کرده و روی TCP/443 بمانید.")
+	}
+	if sum.FastlyStalledCount > 0 {
+		if sum.FastlyHealthyPOP != "" {
+			sum.AggressivePlaybookEN = append(sum.AggressivePlaybookEN, fmt.Sprintf("Package Manager Rescue (apt/pip/GitHub): Pin healthy Fastly POP %s in /etc/hosts or proxy package managers.", sum.FastlyHealthyPOP))
+			sum.AggressivePlaybookFA = append(sum.AggressivePlaybookFA, fmt.Sprintf("نجات apt/pip و مخازن: فقط نود سالم %s بدون قفل دانلود شد؛ آی‌پی‌های مرده Fastly را با پین یا پروکسی دور بزنید.", sum.FastlyHealthyPOP))
+		} else {
+			sum.AggressivePlaybookEN = append(sum.AggressivePlaybookEN, "Package Manager Rescue: All tested Fastly POPs stalled; route apt, pip, and releases through the tunnel proxy.")
+			sum.AggressivePlaybookFA = append(sum.AggressivePlaybookFA, "نجات apt/pip: تمام نودهای آزموده‌شده Fastly قفل شدند؛ دانلود بسته‌ها را از طریق پروکسی تانل هدایت کنید.")
+		}
+	}
 }

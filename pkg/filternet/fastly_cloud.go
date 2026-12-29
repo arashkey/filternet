@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -106,6 +107,8 @@ func ProbeFastlyDebianFull(ctx context.Context, pn *ProbeNet, ip string, timeout
 
 func RunFastlyChecks(ctx context.Context, pn *ProbeNet) map[string]FastlyResult {
 	out := make(map[string]FastlyResult, 10)
+	sem := make(chan struct{}, 3)
+	var retries atomic.Int32
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 
@@ -135,7 +138,9 @@ func RunFastlyChecks(ctx context.Context, pn *ProbeNet) map[string]FastlyResult 
 		wg.Add(1)
 		go func(k, ip, rng string) {
 			defer wg.Done()
-			res := ProbeFastlyDebianRange(ctx, pn, ip, rng, 6*time.Second)
+			sem <- struct{}{}
+			res := ProbeFastlyDebianRange(ctx, pn, ip, rng, 5*time.Second)
+			<-sem
 			mu.Lock()
 			out[k] = res
 			mu.Unlock()
@@ -145,7 +150,12 @@ func RunFastlyChecks(ctx context.Context, pn *ProbeNet) map[string]FastlyResult 
 		wg.Add(1)
 		go func(k, ip string) {
 			defer wg.Done()
-			res := ProbeFastlyDebianFull(ctx, pn, ip, 8*time.Second)
+			sem <- struct{}{}
+			res := ProbeFastlyDebianFull(ctx, pn, ip, 11*time.Second)
+			if res.Stalled && res.Bytes == 0 && res.HTTPCode == 0 && ctx.Err() == nil && retries.Add(1) <= 1 {
+				res = ProbeFastlyDebianFull(ctx, pn, ip, 7*time.Second)
+			}
+			<-sem
 			mu.Lock()
 			out[k] = res
 			mu.Unlock()
@@ -171,13 +181,20 @@ func RunCloudChecks(ctx context.Context, pn *ProbeNet) map[string]TLSResult {
 		{"Microsoft-150.171.109.71", "150.171.109.71", "microsoft.com"},
 	}
 	out := make(map[string]TLSResult, len(targets))
+	sem := make(chan struct{}, 4)
+	var retries atomic.Int32
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, t := range targets {
 		wg.Add(1)
 		go func(label, ip, sni string) {
 			defer wg.Done()
-			res := RawTLSProbe(ctx, pn, ip, sni, "normal", 443, 3*time.Second)
+			sem <- struct{}{}
+			res := RawTLSProbe(ctx, pn, ip, sni, "normal", 443, 4500*time.Millisecond)
+			if !res.OK && (res.Outcome == "TCP_TIMEOUT" || res.Outcome == "TLS_TIMEOUT") && ctx.Err() == nil && retries.Add(1) <= 1 {
+				res = RawTLSProbe(ctx, pn, ip, sni, "normal", 443, 4*time.Second)
+			}
+			<-sem
 			mu.Lock()
 			out[label] = res
 			mu.Unlock()

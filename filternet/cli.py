@@ -249,7 +249,10 @@ def print_probe_summary(rep, pal=None, redact=False):
     print(f"  HTTP 80 Blockpage (404)    : {d['http_nsv2_404']['block_sig'] or d['http_nsv2_404']['status'] or d['http_nsv2_404']['error']}")
     print(f"  x.com normal / ech_grease  : {d['x_normal']['outcome']} / {d['x_ech_grease']['outcome']}")
     x5 = d.get("x_rec_split_5", {"outcome": "n/a"})
-    print(f"  x.com split_2b/rec2/rec5   : {d['x_split_2b']['outcome']} / {d['x_rec_split_2']['outcome']} / {x5['outcome']}")
+    print(f"  x.com split_2b/5b/hdr      : {d['x_split_2b']['outcome']} / {d.get('x_split_5b', {}).get('outcome', 'n/a')} / {d.get('x_rec_hdr_split', {}).get('outcome', 'n/a')}")
+    print(f"  x.com rec2/rec5/rec10      : {d['x_rec_split_2']['outcome']} / {x5['outcome']} / {d.get('x_rec_split_10', {}).get('outcome', 'n/a')}")
+    print(f"  x.com mixedCase / Reality  : {d.get('x_sni_mixed_case', {}).get('outcome', 'n/a')} / {d.get('x_clean_sni_reality', {}).get('outcome', 'n/a')}")
+    print(f"  cf.com rec_split_2 trap    : {d.get('cf_clean_rec_split_2', {}).get('outcome', 'n/a')}")
     print(f"  DO Spaces normal / split_2b: {d['do_spaces_normal']['outcome']} / {d['do_spaces_split_2b']['outcome']}")
     print(f"  cloudflare.com TLS / HTTPS : {d['cloudflare_tls']['outcome']} / HTTP {d['cloudflare_https'].get('status') or d['cloudflare_https'].get('error')}")
 
@@ -356,13 +359,28 @@ def summarize_findings(doc_rep=None, probe_rep=None):
         if p.get("quic_cf_443") and not p["quic_cf_443"].get("ok") and not p.get("doq_adguard_853", {}).get("ok") and p.get("portquiz_443", {}).get("ok"):
             tips.append("QUIC/DoQ UDP traffic (ports 443 & 853) is dropped while TCP/443 is open; prefer TCP Reality/XHTTP with TLS Fragment over UDP VPN.")
         d = probe_rep["dpi"]
+        anti_frag = (
+            (d.get("cloudflare_tls", {}).get("ok") and d.get("cf_clean_rec_split_2", {}).get("outcome") == "TCP_RST_INJECTED")
+            or (
+                (d.get("x_rec_split_2", {}).get("outcome") == "TCP_RST_INJECTED" or d.get("x_rec_split_5", {}).get("outcome") == "TCP_RST_INJECTED")
+                and (d.get("x_split_5b", {}).get("ok") or d.get("x_rec_hdr_split", {}).get("ok") or d.get("x_split_2b", {}).get("ok"))
+            )
+        )
+        if anti_frag:
+            tips.append("Anti-Fragmentation RST trap detected on Cloudflare CDN: classic rec_split_2/5 fails with forged RST; use sub-5B TLS header split (tlshello,1-5,5-15 / split_5b / rec_hdr_split) or VLESS Reality XHTTP.")
+        if (not d["x_normal"]["ok"] and d.get("x_sni_mixed_case", {}).get("ok")) or (not d.get("do_spaces_normal", {}).get("ok", True) and d.get("do_spaces_sni_mixed", {}).get("ok")):
+            tips.append("Case-sensitive SNI filter detected: mixed-case SNI (sni_upper_mixed) bypassed inline HTTP 302 interception.")
         if any(isinstance(v, dict) and str(v.get("outcome", "")).startswith("RAW_HTTP_") for v in d.values()):
-            tips.append("DPI middlebox is injecting inline HTTP 302 redirects directly inside TLS/443 streams; use split_2b (tlshello,2-10,1-3) or TCP Reality.")
-        if not d["x_normal"]["ok"] and d["x_split_2b"]["ok"]:
+            tips.append("DPI middlebox is injecting inline HTTP 302 redirects directly inside TLS/443 streams; use sub-5B TLS header split (tlshello,1-5,5-15) or TCP Reality.")
+        if not d["x_normal"]["ok"] and (d.get("x_rec_hdr_split", {}).get("ok") or d.get("x_split_5b", {}).get("ok")):
+            tips.append("Aggressive sub-5B TLS header split (split_5b / rec_hdr_split) bypassed SNI filtering cleanly.")
+        elif not d["x_normal"]["ok"] and d["x_split_2b"]["ok"]:
             tips.append("Your ISP blocks sites by reading the domain name (SNI), and 2-byte splitting (split_2b) bypasses it.")
         elif not d["x_normal"]["ok"] and (d.get("x_rec_split_2", {}).get("ok") or d.get("x_rec_split_5", {}).get("ok")):
             tips.append("Your ISP blocks sites by reading the domain name (SNI); TLS record fragmentation (rec_split_2/5) bypasses it.")
-        if not d["synthetic_hetzner_404"]["ok"] and d["synthetic_hetzner_ctrl"]["ok"]:
+        syn_h = d["synthetic_hetzner_404"]
+        syn_active = syn_h.get("outcome") == "TCP_RST_INJECTED" or str(syn_h.get("outcome", "")).startswith("RAW_HTTP_")
+        if not syn_h["ok"] and d["synthetic_hetzner_ctrl"]["ok"] and (syn_active or not d["x_normal"]["ok"]):
             tips.append("Confirmed mid-path keyword filtering: even non-existent domains sent to a clean server were cut.")
         f = probe_rep["fastly"]
         full_keys = ("151.101.18.132_full", "151.101.130.132_full", "151.101.66.132_full", "146.75.118.132_full", "151.101.2.132_full", "151.101.194.132_full")
@@ -716,6 +734,86 @@ def cmd_server(args):
     return 1
 
 
+def _extract_diff_snapshot(data):
+    summary = data.get("summary") or {}
+    speed = data.get("speedtest") or {}
+    dom = speed.get("domestic") or {}
+    intl = speed.get("international") or {}
+    verdict = summary.get("root_cause_verdict") or (data.get("root_cause") or {}).get("verdict") or "UNKNOWN"
+    score = summary.get("health_score")
+    fps = sorted(set(summary.get("dpi_fingerprint") or []))
+    working = sorted(set(summary.get("working_evasions") or []))
+    if not working and isinstance(data.get("dpi"), dict):
+        working = sorted(k for k, v in data["dpi"].items() if isinstance(v, dict) and v.get("ok"))
+    fastly_stalled = summary.get("fastly_stalled_count")
+    if fastly_stalled is None and isinstance(data.get("fastly"), dict):
+        fastly_stalled = sum(1 for k, v in data["fastly"].items() if k.endswith("_full") and isinstance(v, dict) and v.get("stalled"))
+    return {
+        "id": data.get("report_id") or data.get("timestamp_utc") or "unknown",
+        "version": data.get("version") or "unknown",
+        "verdict": verdict,
+        "severity": summary.get("censorship_severity") or "UNKNOWN",
+        "dpi_profile": summary.get("dpi_profile") or "UNKNOWN",
+        "score": int(score) if isinstance(score, (int, float)) else None,
+        "fingerprints": fps,
+        "working_evasions": working,
+        "dom_mbps": float(dom.get("download_mbps") or 0.0),
+        "intl_mbps": float(intl.get("download_mbps") or 0.0),
+        "fastly_stalled": int(fastly_stalled or 0),
+        "cloud_blocked": int(summary.get("cloud_blocked_count") or 0),
+    }
+
+
+def compare_report_files(old_path, new_path):
+    old_data = json.loads(pathlib.Path(old_path).read_text(encoding="utf-8"))
+    new_data = json.loads(pathlib.Path(new_path).read_text(encoding="utf-8"))
+    a = _extract_diff_snapshot(old_data)
+    b = _extract_diff_snapshot(new_data)
+    score_delta = (b["score"] - a["score"]) if (a["score"] is not None and b["score"] is not None) else None
+    return {
+        "old_id": a["id"],
+        "new_id": b["id"],
+        "old_verdict": a["verdict"],
+        "new_verdict": b["verdict"],
+        "old_score": a["score"],
+        "new_score": b["score"],
+        "score_delta": score_delta,
+        "old_dpi_profile": a["dpi_profile"],
+        "new_dpi_profile": b["dpi_profile"],
+        "added_fingerprints": sorted(set(b["fingerprints"]) - set(a["fingerprints"])),
+        "cleared_fingerprints": sorted(set(a["fingerprints"]) - set(b["fingerprints"])),
+        "gained_evasions": sorted(set(b["working_evasions"]) - set(a["working_evasions"])),
+        "lost_evasions": sorted(set(a["working_evasions"]) - set(b["working_evasions"])),
+        "domestic_mbps_delta": round(b["dom_mbps"] - a["dom_mbps"], 2),
+        "intl_mbps_delta": round(b["intl_mbps"] - a["intl_mbps"], 2),
+        "fastly_delta": b["fastly_stalled"] - a["fastly_stalled"],
+        "cloud_delta": b["cloud_blocked"] - a["cloud_blocked"],
+    }
+
+
+def cmd_diff(args):
+    d = compare_report_files(args.old_json, args.new_json)
+    if args.json:
+        print(json.dumps(d, indent=2, ensure_ascii=False))
+        return 0
+    sd = f"{d['score_delta']:+d}" if d["score_delta"] is not None else "n/a"
+    print(f"FilterNet Report Diff: {d['old_id']} -> {d['new_id']}")
+    print(f"Health Score : {d['old_score']} -> {d['new_score']} ({sd})")
+    print(f"Verdict      : {d['old_verdict']} -> {d['new_verdict']}")
+    print(f"DPI Profile  : {d['old_dpi_profile']} -> {d['new_dpi_profile']}")
+    print(f"Speed Deltas : Domestic {d['domestic_mbps_delta']:+.2f} Mbps | Intl {d['intl_mbps_delta']:+.2f} Mbps")
+    print(f"Fastly/Cloud : {d['fastly_delta']:+d} stalled | {d['cloud_delta']:+d} blocked")
+    if d["added_fingerprints"]:
+        print("Added Tags   : " + ", ".join(d["added_fingerprints"]))
+    if d["cleared_fingerprints"]:
+        print("Cleared Tags : " + ", ".join(d["cleared_fingerprints"]))
+    if d["gained_evasions"]:
+        print("Gained Bypass: " + ", ".join(d["gained_evasions"]))
+    if d["lost_evasions"]:
+        print("Lost Bypass  : " + ", ".join(d["lost_evasions"]))
+    return 0
+
+
 def _run_menu_cli(args):
     def _act_probe(iface=None, redact=False, lang_pal=None):
         src_ip, bind_iface = resolve_bind_target(iface)
@@ -892,6 +990,12 @@ def build_parser():
     pc = sub.add_parser("dns-config", help="Generate IP-only DoH configs for Linux, macOS, Windows, iOS & Android")
     pc.add_argument("--target", choices=["auto", "crossplatform", "systemd", "apple", "android", "chrome"], default="auto")
     pc.add_argument("-o", "--output", help="Output file path")
+
+    pdf = sub.add_parser("diff", help="Compare two FilterNet JSON reports (Go or Python)")
+    pdf.add_argument("old_json", help="Baseline JSON report path")
+    pdf.add_argument("new_json", help="New JSON report path")
+    pdf.add_argument("--json", action="store_true", help="Output diff as JSON")
+    _add_global_flags(pdf)
     return p
 
 
@@ -918,5 +1022,7 @@ def main(argv=None):
         return cmd_wg_prepare(args)
     if args.cmd == "dns-config":
         return cmd_dns_config(args)
+    if args.cmd == "diff":
+        return cmd_diff(args)
     parser.print_help()
     return 1

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -51,26 +52,54 @@ type NTPCheckResult struct {
 	Err   string  `json:"err,omitempty"`
 }
 
+type IPv6CheckResult struct {
+	Supported bool    `json:"supported"`
+	Reachable bool    `json:"reachable"`
+	Target    string  `json:"target,omitempty"`
+	RTTMs     float64 `json:"rtt_ms,omitempty"`
+	Err       string  `json:"err,omitempty"`
+}
+
+type WSUpgradeResult struct {
+	OK       bool    `json:"ok"`
+	HTTPCode int     `json:"http_code,omitempty"`
+	RTTMs    float64 `json:"rtt_ms,omitempty"`
+	Err      string  `json:"err,omitempty"`
+}
+
+type RealitySNIResult struct {
+	SNI   string  `json:"sni"`
+	IP    string  `json:"ip"`
+	OK    bool    `json:"ok"`
+	TLS13 bool    `json:"tls13"`
+	H2    bool    `json:"h2"`
+	RTTMs float64 `json:"rtt_ms,omitempty"`
+	Err   string  `json:"err,omitempty"`
+}
+
 type ProtocolSuite struct {
-	PortQuizIP      string          `json:"portquiz_ip"`
-	PortQuiz443     PortCheckResult `json:"portquiz_443"`
-	PortQuiz853     PortCheckResult `json:"portquiz_853"`
-	PortQuiz2083    PortCheckResult `json:"portquiz_2083"`
-	PortQuiz8443    PortCheckResult `json:"portquiz_8443"`
-	PortQuiz51820   PortCheckResult `json:"portquiz_51820"`
-	DoT1111         DoTCheckResult  `json:"dot_1111"`
-	DoTAdGuard      DoTCheckResult  `json:"dot_adguard"`
-	DoQAdGuard853   QUICCheckResult `json:"doq_adguard_853"`
-	QUICCF443       QUICCheckResult `json:"quic_cf_443"`
-	DoHIP1111       DoHCheckResult  `json:"doh_ip_1111"`
-	DoHIP1111H2     DoHCheckResult  `json:"doh_ip_1111_h2,omitempty"`
-	DoHIP8888       DoHCheckResult  `json:"doh_ip_8888,omitempty"`
-	DoHIP9999       DoHCheckResult  `json:"doh_ip_9999,omitempty"`
-	DoHIPAdGuard    DoHCheckResult  `json:"doh_ip_adguard,omitempty"`
-	DoHDomainCF     DoHCheckResult  `json:"doh_domain_cf"`
-	DoHDomainGoogle DoHCheckResult  `json:"doh_domain_google"`
-	NTPGoogle       NTPCheckResult  `json:"ntp_google"`
-	NTPCloudflare   NTPCheckResult  `json:"ntp_cloudflare"`
+	PortQuizIP      string             `json:"portquiz_ip"`
+	PortQuiz443     PortCheckResult    `json:"portquiz_443"`
+	PortQuiz853     PortCheckResult    `json:"portquiz_853"`
+	PortQuiz2083    PortCheckResult    `json:"portquiz_2083"`
+	PortQuiz8443    PortCheckResult    `json:"portquiz_8443"`
+	PortQuiz51820   PortCheckResult    `json:"portquiz_51820"`
+	DoT1111         DoTCheckResult     `json:"dot_1111"`
+	DoTAdGuard      DoTCheckResult     `json:"dot_adguard"`
+	DoQAdGuard853   QUICCheckResult    `json:"doq_adguard_853"`
+	QUICCF443       QUICCheckResult    `json:"quic_cf_443"`
+	DoHIP1111       DoHCheckResult     `json:"doh_ip_1111"`
+	DoHIP1111H2     DoHCheckResult     `json:"doh_ip_1111_h2,omitempty"`
+	DoHIP8888       DoHCheckResult     `json:"doh_ip_8888,omitempty"`
+	DoHIP9999       DoHCheckResult     `json:"doh_ip_9999,omitempty"`
+	DoHIPAdGuard    DoHCheckResult     `json:"doh_ip_adguard,omitempty"`
+	DoHDomainCF     DoHCheckResult     `json:"doh_domain_cf"`
+	DoHDomainGoogle DoHCheckResult     `json:"doh_domain_google"`
+	NTPGoogle       NTPCheckResult     `json:"ntp_google"`
+	NTPCloudflare   NTPCheckResult     `json:"ntp_cloudflare"`
+	IPv6Check       IPv6CheckResult    `json:"ipv6_check,omitempty"`
+	WSUpgradeCF     WSUpgradeResult    `json:"ws_upgrade_cf,omitempty"`
+	RealitySNIs     []RealitySNIResult `json:"reality_snis,omitempty"`
 }
 
 func ProbeTCPPort(ctx context.Context, pn *ProbeNet, ip string, port int, timeout time.Duration) PortCheckResult {
@@ -348,6 +377,162 @@ func NTPProbe(ctx context.Context, pn *ProbeNet, ip string, timeout time.Duratio
 	return NTPCheckResult{OK: n >= 48, RTTMs: rtt}
 }
 
+func ProbeIPv6(ctx context.Context, pn *ProbeNet, timeout time.Duration) IPv6CheckResult {
+	target := "2606:4700:4700::1111"
+	addr := net.JoinHostPort(target, "443")
+	res := IPv6CheckResult{Target: target}
+	dctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	t0 := time.Now()
+	var conn net.Conn
+	var err error
+	if pn.CustomDialContext != nil {
+		conn, err = pn.CustomDialContext(dctx, "tcp6", addr)
+	} else {
+		d := &net.Dialer{Timeout: timeout}
+		if pn.InterfaceName != "" || pn.SocketProtector != nil {
+			d.Control = pn.controlFunc(true)
+		}
+		conn, err = d.DialContext(dctx, "tcp6", addr)
+	}
+	res.RTTMs = round2(float64(time.Since(t0).Microseconds()) / 1000.0)
+	if err != nil {
+		low := strings.ToLower(err.Error())
+		if strings.Contains(low, "network is unreachable") ||
+			strings.Contains(low, "no route to host") ||
+			strings.Contains(low, "cannot assign requested address") ||
+			strings.Contains(low, "address family not supported") {
+			res.Supported = false
+		} else {
+			res.Supported = true
+		}
+		res.Err = CompactNetErr(err)
+		return res
+	}
+	_ = conn.Close()
+	res.Supported = true
+	res.Reachable = true
+	return res
+}
+
+func ProbeWSUpgrade(ctx context.Context, pn *ProbeNet, ip, sni string, timeout time.Duration) WSUpgradeResult {
+	res := WSUpgradeResult{}
+	t0 := time.Now()
+	conn, _, err := pn.DialTCP(ctx, ip, 443, timeout, true)
+	if err != nil {
+		res.RTTMs = round2(float64(time.Since(t0).Microseconds()) / 1000.0)
+		res.Err = CompactNetErr(err)
+		return res
+	}
+	tconn := tls.Client(conn, &tls.Config{
+		ServerName: sni,
+		MinVersion: tls.VersionTLS12,
+		NextProtos: []string{"http/1.1"},
+	})
+	_ = tconn.SetDeadline(time.Now().Add(timeout))
+	if err := tconn.HandshakeContext(ctx); err != nil {
+		res.RTTMs = round2(float64(time.Since(t0).Microseconds()) / 1000.0)
+		res.Err = CompactNetErr(err)
+		_ = tconn.Close()
+		return res
+	}
+	req := "GET / HTTP/1.1\r\nHost: " + sni + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nUser-Agent: FilterNet/2.6.0\r\n\r\n"
+	if _, err := tconn.Write([]byte(req)); err != nil {
+		res.RTTMs = round2(float64(time.Since(t0).Microseconds()) / 1000.0)
+		res.Err = CompactNetErr(err)
+		_ = tconn.Close()
+		return res
+	}
+	buf := make([]byte, 512)
+	n, err := tconn.Read(buf)
+	res.RTTMs = round2(float64(time.Since(t0).Microseconds()) / 1000.0)
+	_ = tconn.Close()
+	if n == 0 && err != nil {
+		res.Err = CompactNetErr(err)
+		return res
+	}
+	first := strings.SplitN(string(buf[:n]), "\r\n", 2)[0]
+	parts := strings.SplitN(first, " ", 3)
+	if len(parts) >= 2 {
+		sc := 0
+		for i := 0; i < len(parts[1]); i++ {
+			ch := parts[1][i]
+			if ch < '0' || ch > '9' {
+				sc = 0
+				break
+			}
+			sc = sc*10 + int(ch-'0')
+		}
+		res.HTTPCode = sc
+		res.OK = sc > 0 && sc < 500
+	}
+	return res
+}
+
+func ProbeRealitySNI(ctx context.Context, pn *ProbeNet, ip, sni string, timeout time.Duration) RealitySNIResult {
+	res := RealitySNIResult{SNI: sni, IP: ip}
+	t0 := time.Now()
+	conn, _, err := pn.DialTCP(ctx, ip, 443, timeout, true)
+	if err != nil {
+		res.RTTMs = round2(float64(time.Since(t0).Microseconds()) / 1000.0)
+		res.Err = CompactNetErr(err)
+		return res
+	}
+	tconn := tls.Client(conn, &tls.Config{
+		ServerName: sni,
+		MinVersion: tls.VersionTLS13,
+		NextProtos: []string{"h2", "http/1.1"},
+	})
+	_ = tconn.SetDeadline(time.Now().Add(timeout))
+	hErr := tconn.HandshakeContext(ctx)
+	res.RTTMs = round2(float64(time.Since(t0).Microseconds()) / 1000.0)
+	if hErr != nil {
+		res.Err = CompactNetErr(hErr)
+		_ = tconn.Close()
+		return res
+	}
+	st := tconn.ConnectionState()
+	_ = tconn.Close()
+	res.TLS13 = st.Version == tls.VersionTLS13
+	res.H2 = st.NegotiatedProtocol == "h2"
+	res.OK = res.TLS13
+	return res
+}
+
+func RunRealitySNIPool(ctx context.Context, pn *ProbeNet) []RealitySNIResult {
+	candidates := []struct {
+		sni string
+		ip  string
+	}{
+		{"cloudflare.com", "104.16.132.229"},
+		{"cdn.jsdelivr.net", "104.16.86.20"},
+		{"microsoft.com", "150.171.109.71"},
+		{"dns.google", "8.8.8.8"},
+	}
+	out := make([]RealitySNIResult, len(candidates))
+	var wg sync.WaitGroup
+	for i, c := range candidates {
+		wg.Add(1)
+		go func(idx int, sni, ip string) {
+			defer wg.Done()
+			out[idx] = ProbeRealitySNI(ctx, pn, ip, sni, 3*time.Second)
+		}(i, c.sni, c.ip)
+	}
+	wg.Wait()
+	sort.SliceStable(out, func(i, j int) bool {
+		gi := out[i].OK && out[i].TLS13 && out[i].H2
+		gj := out[j].OK && out[j].TLS13 && out[j].H2
+		if gi != gj {
+			return gi
+		}
+		if out[i].OK != out[j].OK {
+			return out[i].OK
+		}
+		return out[i].RTTMs < out[j].RTTMs
+	})
+	return out
+}
+
 func RunProtocolChecks(ctx context.Context, pn *ProbeNet) ProtocolSuite {
 	pqIP := ResolveDoHA(ctx, pn, "portquiz.net")
 	if pqIP == "" {
@@ -355,7 +540,7 @@ func RunProtocolChecks(ctx context.Context, pn *ProbeNet) ProtocolSuite {
 	}
 	suite := ProtocolSuite{PortQuizIP: pqIP}
 	var wg sync.WaitGroup
-	wg.Add(14)
+	wg.Add(17)
 
 	go func() {
 		defer wg.Done()
@@ -391,7 +576,7 @@ func RunProtocolChecks(ctx context.Context, pn *ProbeNet) ProtocolSuite {
 	}()
 	go func() {
 		defer wg.Done()
-		suite.DoHIP8888 = DoHProbeWire(ctx, pn, "8.8.8.8", "8.8.8.8", false, 4*time.Second)
+		suite.DoHIP8888 = DoHProbeWire(ctx, pn, "8.8.8.8", "8.8.8.8", true, 4*time.Second)
 	}()
 	go func() {
 		defer wg.Done()
@@ -399,7 +584,7 @@ func RunProtocolChecks(ctx context.Context, pn *ProbeNet) ProtocolSuite {
 	}()
 	go func() {
 		defer wg.Done()
-		suite.DoHIPAdGuard = DoHProbeWire(ctx, pn, "94.140.14.14", "94.140.14.14", false, 4*time.Second)
+		suite.DoHIPAdGuard = DoHProbeWire(ctx, pn, "94.140.14.14", "94.140.14.14", true, 4*time.Second)
 	}()
 	go func() {
 		defer wg.Done()
@@ -416,6 +601,18 @@ func RunProtocolChecks(ctx context.Context, pn *ProbeNet) ProtocolSuite {
 	go func() {
 		defer wg.Done()
 		suite.NTPCloudflare = NTPProbe(ctx, pn, "162.159.200.1", 2200*time.Millisecond)
+	}()
+	go func() {
+		defer wg.Done()
+		suite.IPv6Check = ProbeIPv6(ctx, pn, 2500*time.Millisecond)
+	}()
+	go func() {
+		defer wg.Done()
+		suite.WSUpgradeCF = ProbeWSUpgrade(ctx, pn, "104.16.132.229", "cloudflare.com", 3*time.Second)
+	}()
+	go func() {
+		defer wg.Done()
+		suite.RealitySNIs = RunRealitySNIPool(ctx, pn)
 	}()
 
 	wg.Wait()
